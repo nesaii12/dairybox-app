@@ -41,7 +41,9 @@ Route::post('/verify-otp/resend', [AuthController::class, 'resendOtp'])->name('o
 Route::post('/logout', [AuthController::class, 'logout'])->name('logout')->middleware('auth');
 
 // Admin Routes (Role: admin)
-Route::middleware(['auth', 'role:admin'])->prefix('admin')->name('admin.')->group(function () {
+Route::middleware(['auth', 'role:admin', 'force.password.change'])->prefix('admin')->name('admin.')->group(function () {
+    Route::get('/password/force-change', [\App\Http\Controllers\Admin\SettingController::class, 'forcePasswordChangeForm'])->name('password.forceChange');
+    Route::post('/password/force-change', [\App\Http\Controllers\Admin\SettingController::class, 'updateForcedPassword'])->name('password.forceChange.update');
     Route::get('/dashboard', [\App\Http\Controllers\Admin\DashboardController::class, 'index'])->name('dashboard');
     Route::get('/commissions', [\App\Http\Controllers\Admin\DashboardController::class, 'commissions'])->name('commissions.index');
     Route::post('/commissions/rates', [\App\Http\Controllers\Admin\DashboardController::class, 'updateCommissionRates'])->name('commissions.updateRates');

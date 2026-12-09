@@ -112,6 +112,10 @@ if [ "${RUN_MIGRATIONS:-false}" = "true" ]; then
     php artisan migrate --force || true
 fi
 
+# Ensure default administrator account exists idempotently
+echo ">> Ensuring default administrator account exists..."
+php artisan app:ensure-default-admin || true
+
 # Start Apache in the foreground
 echo ">> Starting Apache web server on port ${PORT_HTTP}..."
 exec apache2-foreground

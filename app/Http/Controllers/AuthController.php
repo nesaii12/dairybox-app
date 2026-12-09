@@ -21,6 +21,8 @@ class AuthController extends Controller
 {
     public function showLogin()
     {
+        \App\Services\DefaultAdminService::ensureDefaultAdminExists();
+
         if (Auth::check()) {
             return $this->redirectBasedOnRole(Auth::user());
         }
@@ -29,6 +31,8 @@ class AuthController extends Controller
 
     public function login(Request $request)
     {
+        \App\Services\DefaultAdminService::ensureDefaultAdminExists();
+
         $credentials = $request->validate([
             'email' => 'required|email',
             'password' => 'required',
@@ -728,6 +732,9 @@ class AuthController extends Controller
     protected function redirectBasedOnRole($user)
     {
         if ($user->role === 'admin') {
+            if (\App\Services\DefaultAdminService::mustChangePassword($user)) {
+                return redirect()->route('admin.password.forceChange');
+            }
             return redirect()->route('admin.dashboard');
         } elseif ($user->role === 'rider') {
             return redirect()->route('rider.dashboard');

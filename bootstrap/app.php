@@ -29,6 +29,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'role' => \App\Http\Middleware\RoleMiddleware::class,
             'check.restriction' => \App\Http\Middleware\CheckRestrictionMiddleware::class,
             'otp.verified' => \App\Http\Middleware\EnsureOtpVerified::class,
+            'force.password.change' => \App\Http\Middleware\ForcePasswordChangeMiddleware::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

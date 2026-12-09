@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\AuditLog;
+use App\Services\DefaultAdminService;
 use App\Services\SettingService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -59,6 +61,55 @@ class SettingController extends Controller
     }
 
     /**
+     * Display the mandatory first-login password change form for newly provisioned default admins.
+     */
+    public function forcePasswordChangeForm(): View|RedirectResponse
+    {
+        $user = auth()->user();
+        if (!DefaultAdminService::mustChangePassword($user)) {
+            return redirect()->route('admin.dashboard');
+        }
+
+        return view('admin.auth.force-password-change');
+    }
+
+    /**
+     * Save the new administrator password on first login and unlock full admin access.
+     */
+    public function updateForcedPassword(Request $request): RedirectResponse
+    {
+        $user = auth()->user();
+
+        $request->validate([
+            'current_password' => ['required', 'current_password'],
+            'password' => ['required', 'string', 'confirmed', Password::defaults()],
+        ]);
+
+        if (Hash::check((string) $request->password, (string) $user->password)) {
+            return back()->withErrors([
+                'password' => 'Your new password must be different from the current default password.',
+            ]);
+        }
+
+        $user->update([
+            'password' => Hash::make($request->password),
+        ]);
+
+        DefaultAdminService::clearMustChangePassword($user);
+        $request->session()->regenerate();
+
+        AuditLog::create([
+            'user_id' => $user->id,
+            'action' => 'ADMIN_DEFAULT_PASSWORD_CHANGED',
+            'details' => "Default administrator {$user->email} changed the initial default password.",
+            'ip_address' => $request->ip(),
+        ]);
+
+        return redirect()->route('admin.dashboard')
+            ->with('success', 'Default password updated successfully. Welcome to the DairyBox Admin Dashboard.');
+    }
+
+    /**
      * Update the admin's password.
      */
     public function updatePassword(Request $request): RedirectResponse
@@ -68,9 +119,11 @@ class SettingController extends Controller
             'password' => ['required', 'string', 'confirmed', Password::defaults()],
         ]);
 
-        auth()->user()->update([
+        $user = auth()->user();
+        $user->update([
             'password' => Hash::make($request->password),
         ]);
+        DefaultAdminService::clearMustChangePassword($user);
 
         return back()->with('success', 'Password updated successfully.');
     }
