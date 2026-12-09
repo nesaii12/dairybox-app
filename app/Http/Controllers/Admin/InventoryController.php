@@ -13,35 +13,62 @@ class InventoryController extends Controller
 {
     public function index(Request $request)
     {
-        // Get all products to select from
-        $productsForForm = Product::where('status', 'active')->get();
+        $hasStockInDateCol = Inventory::hasStockInDateColumn();
+
+        // Get all active products with their active FIFO batches for the Stock Management form
+        $productsForForm = Product::where('status', 'active')
+            ->with(['category', 'inventories' => function ($query) use ($hasStockInDateCol) {
+                $query->where('remaining_stock', '>', 0);
+                if ($hasStockInDateCol) {
+                    $query->orderByRaw('COALESCE(stock_in_date, DATE(created_at)) ASC');
+                }
+                $query->orderBy('created_at', 'asc')->orderBy('id', 'asc');
+            }])
+            ->get();
 
         $perPage = $request->input('per_page', session('per_page_inventory', 10));
         session(['per_page_inventory' => $perPage]);
 
         $filter = $request->input('filter', 'all');
 
-        $today        = now()->toDateString();
-        $sevenDaysOut = now()->addDays(7)->toDateString();
+        $today        = now('Asia/Manila')->toDateString();
+        $sevenDaysOut = now('Asia/Manila')->addDays(7)->toDateString();
         $recentCutoff = now()->subDay();
 
         // Build product query filtered by inventory batch criteria
-        $productQuery = Product::with(['category', 'inventories' => function ($query) {
-            $query->orderBy('created_at', 'asc');
+        $productQuery = Product::with(['category', 'inventories' => function ($query) use ($hasStockInDateCol) {
+            if ($hasStockInDateCol) {
+                $query->orderByRaw('COALESCE(stock_in_date, DATE(created_at)) ASC');
+            }
+            $query->orderBy('created_at', 'asc')->orderBy('id', 'asc');
         }]);
 
-        if ($filter === 'near_expiry') {
-            // Products with at least one active batch expiring within 7 days
-            $productQuery->where('stock', '>', 0)
-                ->whereHas('inventories', function ($q) use ($today, $sevenDaysOut) {
-                    $q->where('remaining_stock', '>', 0)
-                      ->whereNotNull('expiration_date')
-                      ->whereDate('expiration_date', '>=', $today)
-                      ->whereDate('expiration_date', '<=', $sevenDaysOut);
-                })
-                ->orderBy('expiration_date', 'asc')
-                ->orderBy('created_at', 'desc');
+        $upcomingExpiryBatches = null;
 
+        if ($filter === 'near_expiry') {
+            $allUpcomingBatches = InventoryService::getUpcomingExpiryBatches();
+            $currentPage = \Illuminate\Pagination\LengthAwarePaginator::resolveCurrentPage();
+            $perPageInt = max(1, (int) $perPage);
+            $upcomingExpiryBatches = new \Illuminate\Pagination\LengthAwarePaginator(
+                $allUpcomingBatches->forPage($currentPage, $perPageInt)->values(),
+                $allUpcomingBatches->count(),
+                $perPageInt,
+                $currentPage,
+                [
+                    'path' => $request->url(),
+                    'query' => $request->query(),
+                ]
+            );
+            $products = new \Illuminate\Pagination\LengthAwarePaginator(
+                collect(),
+                0,
+                $perPageInt,
+                1,
+                [
+                    'path' => $request->url(),
+                    'query' => $request->query(),
+                ]
+            );
         } elseif ($filter === 'expired') {
             // Products with at least one active batch already past its expiration date
             $productQuery->where('stock', '>', 0)
@@ -105,23 +132,68 @@ class InventoryController extends Controller
                 ->orderBy('products.id', 'asc');
         }
 
-        $products = $productQuery->paginate($perPage)->withQueryString();
+        if ($filter !== 'near_expiry') {
+            $products = $productQuery->paginate($perPage)->withQueryString();
+        }
 
         // Get recent inventory transaction history
         $recentTransactions = Inventory::with('product')
             ->orderBy('created_at', 'desc')
+            ->orderBy('id', 'desc')
             ->take(10)
             ->get();
 
-        return view('admin.inventory.index', compact('products', 'productsForForm', 'recentTransactions', 'filter'));
+        $suggestedBatchNumber = Inventory::generateNextBatchNumber($today);
+
+        // Structured active batches map per product for live preview in the Stock Management form
+        $productBatchesMap = $productsForForm->mapWithKeys(function ($product) {
+            $active = $product->inventories
+                ->where('remaining_stock', '>', 0)
+                ->sortBy(fn ($b) => $b->fifoSortKey())
+                ->values();
+
+            $count = $active->count();
+
+            return [
+                $product->id => $active->map(function ($batch, $index) use ($count) {
+                    $stockInDate = $batch->effectiveStockInDate();
+
+                    return [
+                        'id' => $batch->id,
+                        'batch_number' => $batch->displayBatchNumber(),
+                        'remaining_stock' => (int) $batch->remaining_stock,
+                        'stock_in' => (int) $batch->stock_in,
+                        'stock_in_date' => $batch->created_at
+                            ? $batch->created_at->timezone('Asia/Manila')->format('M d, Y h:i A')
+                            : ($stockInDate ? $stockInDate->format('M d, Y') : '—'),
+                        'expiration_date' => $batch->expiration_date ? \Carbon\Carbon::parse($batch->expiration_date)->format('M d, Y') : null,
+                        'is_oldest' => $count > 1 && $index === 0,
+                        'is_newest' => $count > 1 && $index === $count - 1,
+                    ];
+                })->all(),
+            ];
+        });
+
+        return view('admin.inventory.index', compact(
+            'products',
+            'upcomingExpiryBatches',
+            'productsForForm',
+            'recentTransactions',
+            'filter',
+            'today',
+            'suggestedBatchNumber',
+            'productBatchesMap'
+        ));
     }
 
     public function adjust(Request $request)
     {
         $isStockIn = $request->input('adjustment_type') === 'in';
+        $stockInNow = now('Asia/Manila');
+        $todayManila = $stockInNow->toDateString();
 
-        $expirationRules = ['exclude_unless:adjustment_type,in', 'required_if:adjustment_type,in', 'nullable', 'date'];
-        if ($isStockIn && $request->filled('manufacturing_date')) {
+        $expirationRules = ['exclude_unless:adjustment_type,in', 'nullable', 'date'];
+        if ($isStockIn && $request->filled('manufacturing_date') && $request->filled('expiration_date')) {
             $expirationRules[] = 'after_or_equal:manufacturing_date';
         }
 
@@ -129,17 +201,20 @@ class InventoryController extends Controller
             'product_id' => 'required|exists:products,id',
             'adjustment_type' => 'required|in:in,out',
             'quantity' => 'required|integer|min:1',
-            'manufacturing_date' => 'exclude_unless:adjustment_type,in|nullable|date|before_or_equal:today',
+            'batch_number' => 'exclude_unless:adjustment_type,in|nullable|string|max:64',
+            'stock_in_date' => 'exclude_unless:adjustment_type,in|nullable|date|before_or_equal:' . $todayManila,
+            'manufacturing_date' => 'exclude_unless:adjustment_type,in|nullable|date|before_or_equal:' . $todayManila,
             'expiration_date' => $expirationRules,
             'remarks' => 'required|string|max:255',
         ], [
             'expiration_date.after_or_equal' => 'Expiration date must be on or after the manufacturing date.',
+            'stock_in_date.before_or_equal' => 'Stock-in date cannot be in the future.',
         ]);
 
         $productId = $request->product_id;
         $qty = $request->quantity;
         $remarks = $request->remarks;
-        $product = Product::findOrFail($productId);
+        $product = Product::with('category')->findOrFail($productId);
 
         try {
             if ($request->adjustment_type === 'in') {
@@ -151,18 +226,71 @@ class InventoryController extends Controller
                         ->withInput();
                 }
 
-                InventoryService::addStock($productId, $qty, $request->expiration_date, $remarks, $request->manufacturing_date, true);
-                
+                // Real-time stock-in date and time automatically recorded from current timestamp
+                $stockInDate = $todayManila;
+
+                // Automatically assign expiration date from stock-in date using product shelf life
+                $shelfLifeDays = $product->resolveShelfLifeDays();
+                $resolvedExpirationDate = $shelfLifeDays !== null
+                    ? $stockInNow->copy()->addDays($shelfLifeDays)->toDateString()
+                    : ($request->filled('expiration_date') ? $request->input('expiration_date') : null);
+
+                if (!$resolvedExpirationDate) {
+                    return redirect()->back()
+                        ->withErrors(['expiration_date' => 'Expiration date is required when product shelf life is not configured.'])
+                        ->withInput();
+                }
+
+                $manufacturingDate = $request->filled('manufacturing_date')
+                    ? $request->input('manufacturing_date')
+                    : $todayManila;
+
+                $customBatchNumber = $request->filled('batch_number')
+                    ? trim((string) $request->input('batch_number'))
+                    : null;
+
+                if ($customBatchNumber !== null && Inventory::hasBatchNumberColumn()) {
+                    $duplicateBatch = Inventory::where('product_id', $productId)
+                        ->where('stock_in', '>', 0)
+                        ->whereRaw('LOWER(batch_number) = ?', [mb_strtolower($customBatchNumber)])
+                        ->exists();
+
+                    if ($duplicateBatch) {
+                        $dupMsg = "Batch number '{$customBatchNumber}' already exists for {$product->product_name}. Please use a unique batch number.";
+                        return redirect()->back()
+                            ->withErrors(['batch_number' => $dupMsg])
+                            ->with('error', $dupMsg)
+                            ->withInput();
+                    }
+                }
+
+                $batch = InventoryService::addStock(
+                    $productId,
+                    $qty,
+                    $resolvedExpirationDate,
+                    $remarks,
+                    $manufacturingDate,
+                    true,
+                    $stockInDate,
+                    $customBatchNumber,
+                    $stockInNow
+                );
+
+                $batchCode = $batch->displayBatchNumber();
+                $formattedStockIn = $stockInNow->format('M d, Y h:i A');
+                $formattedExpiry = \Carbon\Carbon::parse($resolvedExpirationDate)->format('M d, Y');
+
                 AuditLog::create([
                     'user_id' => auth()->id(),
                     'action' => 'STOCK_ADJUSTMENT_IN',
-                    'details' => "Stock added: {$product->product_name} (+{$qty} units, Mfg: {$request->manufacturing_date}, Expiry: {$request->expiration_date}, Remarks: {$remarks})",
+                    'details' => "Stock added: {$product->product_name} (+{$qty} units, Batch: {$batchCode}, Stock-In: {$formattedStockIn}, Expiry: {$resolvedExpirationDate}, Remarks: {$remarks})",
                     'ip_address' => $request->ip(),
                 ]);
 
                 \App\Services\ExpiryNotificationService::checkProduct($product->fresh());
 
-                return redirect()->route('admin.inventory.index')->with('success', "Stock added successfully for {$product->product_name}.");
+                return redirect()->route('admin.inventory.index')
+                    ->with('success', "Stock added for {$product->product_name} — {$batchCode} (+{$qty} units, Stock-In: {$formattedStockIn}, Exp: {$formattedExpiry}).");
             } else {
                 // Check if available stock (Physical - Reserved) is sufficient
                 $availableStock = InventoryService::getAvailableStock($product);

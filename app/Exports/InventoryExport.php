@@ -36,14 +36,17 @@ class InventoryExport implements FromCollection, WithHeadings, WithMapping
     {
         $type = $inventory->stock_in > 0 ? 'Stock In' : 'Stock Out';
         $qty = $inventory->stock_in > 0 ? $inventory->stock_in : $inventory->stock_out;
+        $stockInDate = $inventory->effectiveStockInDate();
         
         return [
             $inventory->id,
+            $inventory->displayBatchNumber(),
             $inventory->product->product_name . ' (' . $inventory->product->size . ')',
             $type,
             $qty,
             $inventory->remaining_stock,
-            $inventory->expiration_date ?? 'N/A',
+            $stockInDate ? $stockInDate->format('Y-m-d') : 'N/A',
+            $inventory->expiration_date ? \Carbon\Carbon::parse($inventory->expiration_date)->format('Y-m-d') : 'N/A',
             $inventory->remarks,
             $inventory->created_at->format('Y-m-d h:i A'),
         ];
@@ -53,10 +56,12 @@ class InventoryExport implements FromCollection, WithHeadings, WithMapping
     {
         return [
             'Log ID',
+            'Batch Number',
             'Product Name',
             'Transaction Type',
             'Quantity',
             'Remaining Stock',
+            'Stock-In Date',
             'Batch Expiration Date',
             'Remarks / Reason',
             'Logged Timestamp',

@@ -7,12 +7,34 @@ use App\Models\Product;
 use App\Models\Inventory;
 use App\Models\User;
 use App\Services\InventoryService;
-use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class InventoryTest extends TestCase
 {
-    use RefreshDatabase;
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $migrationFiles = glob(database_path('migrations/*.php'));
+        sort($migrationFiles);
+
+        foreach ($migrationFiles as $file) {
+            $basename = basename($file);
+            if ($basename === '2026_11_11_000001_create_rider_remittances_and_cash_ledger_tables.php') {
+                if (!Schema::hasColumn('orders', 'remittance_id')) {
+                    Schema::table('orders', function (Blueprint $table) {
+                        $table->unsignedBigInteger('remittance_id')->nullable()->after('rider_id');
+                    });
+                }
+                continue;
+            }
+
+            Artisan::call('migrate', ['--path' => 'database/migrations/' . $basename, '--force' => true]);
+        }
+    }
 
     public function test_fifo_stock_deduction_across_multiple_batches(): void
     {

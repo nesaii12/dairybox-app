@@ -22,6 +22,12 @@
                 size="md">
                 Chat with Rider / Admin
             </x-chat-button>
+            @if($order->canBeRescheduled() && !$order->hasPendingRescheduleRequest())
+                <button type="button" onclick="openRescheduleOrderModal()" class="inline-flex items-center justify-center space-x-1.5 py-2 px-4 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-all cursor-pointer">
+                    <i class="bi bi-calendar-event"></i>
+                    <span>Reschedule Order</span>
+                </button>
+            @endif
             @if($order->order_status === 'Pending')
                 <button type="button" onclick="openCustomerCancellationModal()" class="inline-flex items-center justify-center space-x-1.5 py-2 px-4 rounded-xl text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-100 transition-all cursor-pointer">
                     <i class="bi bi-trash"></i>
@@ -32,21 +38,68 @@
     </div>
 </div>
 
+@if($order->order_status === 'Confirmed')
+    <div role="status" class="mb-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 flex items-center gap-3 text-emerald-900 shadow-2xs">
+        <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
+            <i class="bi bi-check-circle-fill text-lg"></i>
+        </div>
+        <div class="text-xs">
+            <p class="font-extrabold text-sm text-emerald-900">Order Already Confirmed</p>
+            <p class="text-emerald-800 mt-0.5">All requested products had sufficient available stock, so your order is confirmed.</p>
+        </div>
+    </div>
+@endif
+
+@if($order->latestRescheduleRequest)
+    @php
+        $latestResched = $order->latestRescheduleRequest;
+    @endphp
+    <div class="mb-6 rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 {{ $latestResched->isApproved() ? 'bg-emerald-50 border-emerald-200 text-emerald-950' : ($latestResched->isRejected() ? 'bg-rose-50 border-rose-200 text-rose-950' : 'bg-amber-50 border-amber-200 text-amber-950') }}">
+        <div class="space-y-1 text-xs">
+            <div class="flex items-center gap-2 flex-wrap">
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border {{ $latestResched->statusBadgeClasses() }}">
+                    {{ $latestResched->statusLabel() }}
+                </span>
+                @if($latestResched->isApproved())
+                    <span class="font-bold">Updated Schedule: {{ $latestResched->formattedRequestedSchedule() }}</span>
+                @elseif($latestResched->isPending())
+                    <span class="font-bold">Requested: {{ $latestResched->formattedRequestedSchedule() }}</span>
+                @else
+                    <span class="font-bold">Original schedule kept</span>
+                @endif
+            </div>
+            @if($latestResched->isPending())
+                <p class="text-amber-800">Waiting for admin approval. Your schedule will update automatically once approved.</p>
+            @elseif($latestResched->isApproved())
+                <p class="text-emerald-800">Your delivery schedule has been updated and your rider has been notified.</p>
+            @else
+                <p class="text-rose-800">Your reschedule request was not approved.@if($latestResched->admin_note) Reason: {{ $latestResched->admin_note }}@endif</p>
+            @endif
+            @if($latestResched->isApproved() && $latestResched->admin_note)
+                <p class="text-emerald-800">Note: {{ $latestResched->admin_note }}</p>
+            @endif
+        </div>
+    </div>
+@endif
+
 <!-- Progress Stepper (Visual Progress Indicator) -->
 <div id="order-{{ $order->id }}" data-record-id="order-{{ $order->id }}" data-record-number="{{ $order->order_number }}" class="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm mb-8 record-highlight-target">
     <h3 class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-6">Delivery Progress</h3>
     
     @php
-        $statuses = ['Pending', 'Confirmed', 'Preparing'];
+        $statuses = ['Confirmed', 'Preparing'];
         if ($order->order_type === 'Delivery') {
             $statuses[] = 'Out for Delivery';
+            $statuses[] = 'Arrived at Destination';
         } else {
             $statuses[] = 'Ready for Pickup';
         }
         $statuses[] = 'Delivered';
 
         $isDelivered = in_array($order->order_status, ['Delivered', 'Delivered - Pending Remittance', 'Paid & Remitted']);
-        $effectiveStatus = $isDelivered ? 'Delivered' : $order->order_status;
+        $effectiveStatus = $isDelivered
+            ? 'Delivered'
+            : ($order->order_status === 'Pending' ? 'Confirmed' : $order->order_status);
         $currentIdx = array_search($effectiveStatus, $statuses);
         $isCancelled = in_array($order->order_status, ['Cancelled', 'Cancelled by Customer']) || $order->isCancelled();
     @endphp
@@ -124,7 +177,12 @@
                             </span>
                         </div>
                     </div>
-                    <span class="text-sm font-black text-slate-900">₱{{ number_format($item->subtotal, 2) }}</span>
+                    <span class="text-sm font-black text-slate-900 text-right">
+                        ₱{{ number_format($item->subtotal, 2) }}
+                        @if(round((float) $item->price * (int) $item->quantity, 2) > round((float) $item->subtotal, 2))
+                            <span class="block text-[10px] font-bold text-emerald-700">5% Bulk Discount</span>
+                        @endif
+                    </span>
                 </div>
                 @endforeach
             </div>
@@ -285,61 +343,128 @@
         @endif
     </div>
 
-        <!-- Payment Details Card -->
+        <!-- Right Sidebar: Payment Receipt, Fulfillment & Rider -->
+        <div class="lg:col-span-1 space-y-6">
+        <!-- Payment Details / Online Payment Receipt Card -->
         <div class="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm">
-            <h3 class="text-sm font-bold text-slate-900 pb-3 border-b border-slate-100 mb-4 flex items-center justify-between">
-                <span>Payment Information</span>
-                @if($order->isPaid())
-                    <span class="inline-flex items-center text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                        <i class="bi bi-check-circle-fill mr-1 text-emerald-600"></i> Paid
-                    </span>
-                @elseif($order->isOnlinePayment())
-                    <span class="inline-flex items-center text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-                        <i class="bi bi-clock-fill mr-1 text-amber-600"></i> Pending Payment
-                    </span>
-                @else
-                    <span class="inline-flex items-center text-[10px] font-bold text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-full">
-                        Cash
-                    </span>
-                @endif
+            <h3 class="text-sm font-bold text-slate-900 pb-3 border-b border-slate-100 mb-4 flex items-center justify-between gap-2">
+                <span>{{ $order->isOnlinePayment() ? 'Payment Receipt' : 'Payment Information' }}</span>
+                <span class="inline-flex items-center text-[10px] font-bold border px-2 py-0.5 rounded-full {{ $order->paymentStatusBadgeClasses() }}">
+                    {{ $order->paymentStatusLabel() }}
+                </span>
             </h3>
-            
-            <div class="space-y-3.5 text-xs text-slate-600">
-                <div>
-                    <span class="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Payment Method</span>
-                    <span class="font-bold text-slate-900">
-                        @if($order->isOnlinePayment())
-                            Online Payment (Xendit)
-                        @else
-                            Cash on Delivery / Pickup
-                        @endif
-                    </span>
-                </div>
 
-                @if($order->payment_channel)
-                <div>
-                    <span class="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Payment Channel</span>
-                    <span class="font-semibold text-slate-800 uppercase px-2 py-0.5 bg-slate-100 rounded text-[11px]">{{ $order->payment_channel }}</span>
-                </div>
-                @endif
+            @if($order->isOnlinePayment())
+                <div class="space-y-3 text-xs text-slate-600">
+                    <div class="space-y-2 rounded-xl bg-slate-50/80 border border-slate-100 p-3">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-slate-400 font-medium">Order Number</span>
+                            <span class="font-mono font-bold text-slate-900">#{{ $order->order_number }}</span>
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-slate-400 font-medium">Customer Name</span>
+                            <span class="font-bold text-slate-900 text-right">{{ $order->customer?->name ?? auth()->user()->name }}</span>
+                        </div>
+                        <div class="pt-1 border-t border-slate-200/70">
+                            <span class="block text-slate-400 font-medium mb-1">Products Ordered</span>
+                            <ul class="space-y-1">
+                                @foreach($order->orderItems as $receiptItem)
+                                    <li class="flex items-center justify-between gap-2 text-slate-800">
+                                        <span class="font-semibold truncate">{{ $receiptItem->product?->product_name ?? 'Product' }}</span>
+                                        <span class="font-bold text-slate-600 shrink-0">&times; {{ $receiptItem->quantity }}</span>
+                                    </li>
+                                @endforeach
+                            </ul>
+                        </div>
+                        <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70">
+                            <span class="text-slate-400 font-medium">Total Amount</span>
+                            <span class="font-black text-sky-600 text-sm">₱{{ number_format((float) $order->total_amount, 2) }}</span>
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-slate-400 font-medium">Payment Method</span>
+                            <span class="font-bold text-slate-900 text-right">{{ $order->paymentMethodLabel() }}</span>
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-slate-400 font-medium">Payment Date</span>
+                            <span class="font-semibold text-slate-800 text-right">
+                                {{ $order->paymentDate()?->format('M d, Y g:i A') ?? '—' }}
+                            </span>
+                        </div>
+                    </div>
 
-                @if($order->paid_at)
-                <div>
-                    <span class="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Paid At</span>
-                    <span class="font-medium text-slate-700">{{ $order->paid_at->format('M d, Y h:i A') }}</span>
-                </div>
-                @endif
+                    @if($order->hasPaymentReceipt())
+                        <div class="space-y-1.5">
+                            <span class="block text-xs font-bold text-slate-700">Payment Proof</span>
+                            <a href="{{ $order->paymentReceiptUrl() }}" target="_blank" rel="noopener" class="block rounded-xl overflow-hidden border border-slate-200 bg-slate-50 hover:opacity-95 transition">
+                                <img src="{{ $order->paymentReceiptUrl() }}" alt="Payment Proof for Order {{ $order->order_number }}" class="w-full max-h-48 object-contain bg-slate-50">
+                            </a>
+                            <a href="{{ $order->paymentReceiptUrl() }}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-600 hover:text-sky-700">
+                                <i class="bi bi-box-arrow-up-right"></i>
+                                <span>View full image</span>
+                            </a>
+                        </div>
+                    @endif
 
-                @if($order->isOnlinePayment() && !$order->isPaid() && $order->order_status !== 'Cancelled')
-                <div class="pt-2">
-                    <a href="{{ route('customer.orders.payment.retry', $order->id) }}" class="w-full flex items-center justify-center space-x-1.5 py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-sky-500 hover:bg-sky-600 shadow-sm shadow-sky-500/20 active:scale-98 transition-all">
-                        <i class="bi bi-credit-card"></i>
-                        <span>Pay with Xendit Now</span>
-                    </a>
-                    <p class="text-[10px] text-slate-400 text-center mt-1.5">You will be redirected to the secure Xendit payment portal.</p>
+                    @if($order->isXenditPayment() && !$order->isPaid() && !$order->isCancelled())
+                        <div class="pt-1">
+                            <a href="{{ route('customer.orders.payment.retry', $order->id) }}" class="w-full flex items-center justify-center space-x-1.5 py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-sky-500 hover:bg-sky-600 transition">
+                                <i class="bi bi-credit-card"></i>
+                                <span>Pay with Xendit Now</span>
+                            </a>
+                        </div>
+                    @elseif($order->isPaid())
+                        <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 font-medium flex items-center gap-2">
+                            <i class="bi bi-check-circle-fill text-emerald-600"></i>
+                            <span>Payment verified and marked as Paid.</span>
+                        </div>
+                    @elseif($order->isPaymentRejected() && !$order->isCancelled())
+                        <div class="space-y-3 pt-1">
+                            <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900 leading-relaxed space-y-1">
+                                <span class="font-bold block">Payment Receipt Rejected</span>
+                                @if($order->paymentRejectionReason())
+                                    <p class="text-rose-800">Reason: "{{ $order->paymentRejectionReason() }}"</p>
+                                @endif
+                                <p class="text-rose-700">Upload 1 new payment receipt image below to replace the rejected proof.</p>
+                            </div>
+
+                            <form action="{{ route('customer.orders.payment.reupload', $order->id) }}" method="POST" enctype="multipart/form-data" class="space-y-2.5">
+                                @csrf
+                                <div>
+                                    <label for="reupload_payment_receipt" class="block text-xs font-bold text-slate-800 mb-1">
+                                        Payment Proof (1 Image Only) <span class="text-rose-500">*</span>
+                                    </label>
+                                    <input type="file" name="payment_receipt" id="reupload_payment_receipt" accept="image/jpeg,image/png,image/webp" required
+                                        class="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100 border border-slate-200 rounded-xl bg-slate-50 p-1.5 cursor-pointer">
+                                    @error('payment_receipt')
+                                        <p class="text-[11px] font-semibold text-rose-600 mt-1">{{ $message }}</p>
+                                    @enderror
+                                </div>
+                                <button type="submit" class="w-full py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition cursor-pointer">
+                                    Upload New Receipt
+                                </button>
+                            </form>
+                        </div>
+                    @elseif(!$order->isCancelled())
+                        <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
+                            <span class="font-bold block mb-0.5">GCash QR Payment Verification</span>
+                            Your payment proof is awaiting admin review. Once approved, your payment status will update to Paid.
+                        </div>
+                    @endif
                 </div>
-                @endif
-            </div>
+            @else
+                <div class="space-y-3 text-xs text-slate-600">
+                    <div>
+                        <span class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Payment Method</span>
+                        <span class="font-bold text-slate-900">{{ $order->paymentMethodLabel() }}</span>
+                    </div>
+                    @if($order->paid_at)
+                        <div>
+                            <span class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">Payment Date</span>
+                            <span class="font-medium text-slate-700">{{ $order->paid_at->format('M d, Y g:i A') }}</span>
+                        </div>
+                    @endif
+                </div>
+            @endif
         </div>
 
         <div class="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm">
@@ -529,5 +654,216 @@
             form.classList.toggle('hidden');
         }
     }
+
+    function openRescheduleOrderModal() {
+        const modal = document.getElementById('rescheduleOrderModal');
+        if (modal) {
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            syncRescheduleSlots(false);
+        }
+    }
+
+    function closeRescheduleOrderModal() {
+        const modal = document.getElementById('rescheduleOrderModal');
+        if (modal) {
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+    }
+
+    function syncRescheduleSlots(showError = true) {
+        const dateInput = document.getElementById('requested_schedule_date');
+        const timeSelect = document.getElementById('requested_schedule_time');
+        const errBox = document.getElementById('rescheduleClientError');
+        const errText = document.getElementById('rescheduleClientErrorText');
+        const submitBtn = document.getElementById('rescheduleSubmitBtn');
+
+        if (!dateInput || !timeSelect) return true;
+
+        const minDate = dateInput.dataset.minDate || '';
+        const todayDate = dateInput.dataset.todayDate || '';
+        const nowMinutes = parseInt(dateInput.dataset.nowMinutes || '0', 10);
+        const selectedDate = (dateInput.value || '').trim();
+
+        const setErr = (msg) => {
+            if (errText) errText.textContent = msg;
+            if (errBox) {
+                errBox.classList.toggle('hidden', !msg);
+                errBox.classList.toggle('flex', Boolean(msg));
+            }
+            if (submitBtn) submitBtn.disabled = Boolean(msg);
+        };
+
+        if (!selectedDate) {
+            setErr(showError ? 'Please select an available delivery date.' : '');
+            return false;
+        }
+
+        if (selectedDate < todayDate) {
+            Array.from(timeSelect.options).forEach(opt => { opt.disabled = true; });
+            setErr('You cannot schedule an order for a past date. Please choose another available date and time.');
+            return false;
+        }
+
+        if (selectedDate < minDate) {
+            Array.from(timeSelect.options).forEach(opt => { opt.disabled = true; });
+            setErr('No delivery slots remain for today (store hours: 8:00 AM – 5:00 PM). Please choose tomorrow or a future date.');
+            return false;
+        }
+
+        let firstAvailable = null;
+        const isToday = selectedDate === todayDate;
+
+        Array.from(timeSelect.options).forEach(opt => {
+            const slotMinutes = parseInt(opt.dataset.minutes || '0', 10);
+            const baseLabel = opt.dataset.label || opt.textContent;
+            const isPastToday = isToday && slotMinutes <= nowMinutes;
+            opt.disabled = isPastToday;
+            opt.textContent = isPastToday ? `${baseLabel} (Unavailable)` : baseLabel;
+            if (!isPastToday && !firstAvailable) {
+                firstAvailable = opt.value;
+            }
+        });
+
+        if (!firstAvailable) {
+            setErr('No available delivery times remain for the selected date. Please choose another date.');
+            return false;
+        }
+
+        const currentOpt = timeSelect.options[timeSelect.selectedIndex];
+        if (!currentOpt || currentOpt.disabled) {
+            timeSelect.value = firstAvailable;
+        }
+
+        setErr('');
+        return true;
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        const hasRescheduleErrors = @json($errors->has('requested_schedule_date') || $errors->has('requested_schedule_time'));
+        if (window.location.hash === '#reschedule' || hasRescheduleErrors) {
+            openRescheduleOrderModal();
+        }
+        document.getElementById('rescheduleOrderModal')?.addEventListener('click', function (e) {
+            if (e.target === this) closeRescheduleOrderModal();
+        });
+        document.getElementById('requested_schedule_date')?.addEventListener('change', () => syncRescheduleSlots(true));
+        document.getElementById('rescheduleOrderForm')?.addEventListener('submit', function (e) {
+            if (!syncRescheduleSlots(true)) {
+                e.preventDefault();
+            }
+        });
+    });
 </script>
+
+@if($order->canBeRescheduled() && !$order->hasPendingRescheduleRequest())
+@php
+    $nowManila = \Carbon\Carbon::now('Asia/Manila');
+    $todayManilaStr = $nowManila->toDateString();
+    $nowManilaMinutes = ($nowManila->hour * 60) + $nowManila->minute;
+    $todaySlotsEnded = $nowManilaMinutes >= (17 * 60);
+    $minRescheduleDate = $todaySlotsEnded
+        ? $nowManila->copy()->addDay()->toDateString()
+        : $todayManilaStr;
+
+    $orderDateStr = $order->schedule_date ? $order->schedule_date->toDateString() : $minRescheduleDate;
+    $defaultRescheduleDate = old('requested_schedule_date', $orderDateStr >= $minRescheduleDate ? $orderDateStr : $minRescheduleDate);
+
+    $storeTimeSlots = [
+        ['value' => '08:00', 'label' => '08:00 AM', 'minutes' => 480],
+        ['value' => '09:00', 'label' => '09:00 AM', 'minutes' => 540],
+        ['value' => '10:00', 'label' => '10:00 AM', 'minutes' => 600],
+        ['value' => '11:00', 'label' => '11:00 AM', 'minutes' => 660],
+        ['value' => '12:00', 'label' => '12:00 PM', 'minutes' => 720],
+        ['value' => '13:00', 'label' => '01:00 PM', 'minutes' => 780],
+        ['value' => '14:00', 'label' => '02:00 PM', 'minutes' => 840],
+        ['value' => '15:00', 'label' => '03:00 PM', 'minutes' => 900],
+        ['value' => '16:00', 'label' => '04:00 PM', 'minutes' => 960],
+        ['value' => '17:00', 'label' => '05:00 PM', 'minutes' => 1020],
+    ];
+    $defaultRescheduleTime = old('requested_schedule_time', '09:00');
+@endphp
+<!-- Reschedule Order Modal -->
+<div id="rescheduleOrderModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+    <div class="bg-white w-full max-w-md rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
+        <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <div>
+                <h3 class="text-sm font-extrabold text-slate-900">Reschedule Order</h3>
+                <p class="text-xs text-slate-500 mt-0.5">
+                    Order #{{ $order->order_number }} &middot; Store hours: 8:00 AM – 5:00 PM
+                </p>
+            </div>
+            <button type="button" onclick="closeRescheduleOrderModal()" class="text-slate-400 hover:text-slate-700 p-1 rounded-lg cursor-pointer">
+                <i class="bi bi-x-lg text-xs"></i>
+            </button>
+        </div>
+
+        <form id="rescheduleOrderForm" action="{{ route('customer.orders.reschedule', $order->id) }}" method="POST" class="p-5 space-y-4">
+            @csrf
+
+            @if($todaySlotsEnded)
+                <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    Store hours for today (8:00 AM – 5:00 PM) have ended. Earliest available date is <strong>{{ \Carbon\Carbon::parse($minRescheduleDate)->format('M d, Y') }}</strong>.
+                </div>
+            @endif
+
+            @if($errors->has('requested_schedule_date') || $errors->has('requested_schedule_time'))
+                <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold flex items-start gap-2" role="alert">
+                    <i class="bi bi-exclamation-circle-fill mt-0.5 shrink-0"></i>
+                    <span>{{ $errors->first('requested_schedule_date') ?: $errors->first('requested_schedule_time') }}</span>
+                </div>
+            @endif
+
+            <div id="rescheduleClientError" class="hidden p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold items-start gap-2" role="alert">
+                <i class="bi bi-exclamation-circle-fill mt-0.5 shrink-0"></i>
+                <span id="rescheduleClientErrorText"></span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label for="requested_schedule_date" class="block text-xs font-bold text-slate-700 mb-1">New Date</label>
+                    <input type="date" id="requested_schedule_date" name="requested_schedule_date" required
+                        min="{{ $minRescheduleDate }}"
+                        data-min-date="{{ $minRescheduleDate }}"
+                        data-today-date="{{ $todayManilaStr }}"
+                        data-now-minutes="{{ $nowManilaMinutes }}"
+                        value="{{ $defaultRescheduleDate }}"
+                        class="w-full px-3 py-2 text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500">
+                </div>
+                <div>
+                    <label for="requested_schedule_time" class="block text-xs font-bold text-slate-700 mb-1">New Time (8 AM – 5 PM)</label>
+                    <select id="requested_schedule_time" name="requested_schedule_time" required
+                        class="w-full px-3 py-2 text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500 cursor-pointer">
+                        @foreach($storeTimeSlots as $slot)
+                            <option value="{{ $slot['value'] }}"
+                                    data-minutes="{{ $slot['minutes'] }}"
+                                    data-label="{{ $slot['label'] }}"
+                                    {{ $defaultRescheduleTime === $slot['value'] ? 'selected' : '' }}>
+                                {{ $slot['label'] }}
+                            </option>
+                        @endforeach
+                    </select>
+                </div>
+            </div>
+
+            <div>
+                <label for="reschedule_reason" class="block text-xs font-bold text-slate-700 mb-1">Reason (Optional)</label>
+                <textarea id="reschedule_reason" name="reason" rows="2" maxlength="500"
+                    placeholder="e.g., Will be home in the afternoon instead"
+                    class="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500 resize-none">{{ old('reason') }}</textarea>
+            </div>
+
+            <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button type="button" onclick="closeRescheduleOrderModal()" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition cursor-pointer">
+                    Cancel
+                </button>
+                <button type="submit" id="rescheduleSubmitBtn" class="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer">
+                    Submit Request
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+@endif
 @endsection

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\CashLedgerEntry;
 use App\Models\Product;
 use App\Models\Reservation;
 use App\Models\User;
@@ -10,6 +11,7 @@ use App\Services\InventoryService;
 use App\Services\ReservationService;
 use App\Services\SettingService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class ReservationController extends Controller
 {
@@ -114,37 +116,100 @@ class ReservationController extends Controller
             ->where('status', 'active')
             ->orderBy('name')
             ->get(['id', 'name', 'email', 'phone']);
+        $storeTimeSlots = Reservation::availableTimeSlots();
+        $earliestValidDate = Reservation::earliestReservableDate();
+        $isStoreClosedToday = Reservation::isStoreClosedForToday();
 
-        return view('admin.reservations.create', compact('nextReservationCode', 'products', 'customers'));
+        return view('admin.reservations.create', compact(
+            'nextReservationCode',
+            'products',
+            'customers',
+            'storeTimeSlots',
+            'earliestValidDate',
+            'isStoreClosedToday'
+        ));
     }
 
     /**
-     * Store a newly created reservation.
+     * Store a newly created reservation (supports multiple products, schedule hours 8:00 AM–5:00 PM, and 50% downpayment).
      */
     public function store(Request $request)
     {
-        $validated = $request->validate([
+        $hasItemsArray = is_array($request->input('items')) && count($request->input('items')) > 0;
+
+        $rules = [
             'reservation_code' => 'nullable|string|max:32',
             'customer_id' => 'nullable|exists:users,id',
             'customer_name' => 'required|string|max:150',
-            'contact_number' => 'required|string|max:50',
-            'product_id' => 'required|exists:products,id',
-            'size' => 'nullable|string|max:20',
-            'quantity' => 'required|integer|min:15',
-            'unit_price' => 'nullable|numeric|min:0',
+            'contact_number' => ['required', 'string', 'regex:/^09\d{9}$/'],
             'reservation_date' => 'required|date',
-            'pickup_date' => 'required|date|after_or_equal:reservation_date',
+            'pickup_date' => [
+                'required',
+                'date',
+                function (string $attribute, mixed $value, \Closure $fail) use ($request) {
+                    $err = Reservation::validateSchedule((string) $value, null);
+                    if ($err !== null) {
+                        $fail($err);
+                    }
+                },
+            ],
+            'pickup_time' => [
+                'nullable',
+                'string',
+                'max:10',
+                function (string $attribute, mixed $value, \Closure $fail) use ($request) {
+                    if ($value === null || trim((string) $value) === '') {
+                        return;
+                    }
+                    $pickupDate = (string) $request->input('pickup_date', '');
+                    if ($pickupDate === '') {
+                        return;
+                    }
+                    $err = Reservation::validateSchedule($pickupDate, (string) $value);
+                    if ($err !== null) {
+                        $fail($err);
+                    }
+                },
+            ],
             'down_payment' => 'required|numeric|gt:0',
             'payment_status' => 'nullable|in:Partially Paid,Fully Paid',
             'status' => 'required|in:Pending,Confirmed,Ready for Pickup',
             'notes' => 'nullable|string|max:1000',
-        ], [
+        ];
+
+        if ($hasItemsArray) {
+            $rules['items'] = 'required|array|min:1';
+            $rules['items.*.product_id'] = 'required|exists:products,id';
+            $rules['items.*.size'] = 'nullable|string|max:20';
+            $rules['items.*.quantity'] = 'required|integer|min:1';
+            $rules['items.*.unit_price'] = 'nullable|numeric|min:0';
+        } else {
+            $rules['product_id'] = 'required|exists:products,id';
+            $rules['size'] = 'nullable|string|max:20';
+            $rules['quantity'] = 'required|integer|min:15';
+            $rules['unit_price'] = 'nullable|numeric|min:0';
+        }
+
+        $validated = $request->validate($rules, [
+            'contact_number.regex' => 'Invalid number',
             'quantity.min' => 'Minimum reservation is 15 pieces of products.',
-            'pickup_date.after_or_equal' => 'Scheduled pickup date must be on or after the reservation date.',
-            'down_payment.required' => 'A down payment greater than ₱0.00 is required to create a reservation.',
-            'down_payment.gt' => 'Down payment must be greater than ₱0.00.',
+            'items.required' => 'Please add at least one product to the reservation.',
+            'items.*.product_id.required' => 'Please select a product for each item.',
+            'items.*.quantity.min' => 'Each product quantity must be at least 1.',
+            'down_payment.required' => 'A 50% downpayment is required upon reservation.',
+            'down_payment.gt' => 'A 50% downpayment is required upon reservation.',
             'payment_status.in' => 'Unpaid reservations are not allowed. Please select Partially Paid or Fully Paid.',
         ]);
+
+        if ($hasItemsArray) {
+            $totalQty = collect($validated['items'])->sum(fn ($item) => (int) ($item['quantity'] ?? 0));
+            if ($totalQty < Reservation::MIN_QUANTITY) {
+                return redirect()
+                    ->back()
+                    ->withInput()
+                    ->withErrors(['items' => 'Minimum reservation is 15 pieces of products.']);
+            }
+        }
 
         try {
             $reservation = ReservationService::create($validated, auth()->id(), $request->ip());
@@ -182,7 +247,25 @@ class ReservationController extends Controller
             ->orderBy('name')
             ->get(['id', 'name', 'phone']);
 
-        return view('admin.reservations.show', compact('reservation', 'cancellationPolicy', 'activeRiders'));
+        $pickupRemittanceEntry = (Schema::hasTable('cash_ledger_entries') && Schema::hasColumn('cash_ledger_entries', 'reservation_id'))
+            ? CashLedgerEntry::with('admin')
+                ->where('reservation_id', $reservation->id)
+                ->where('entry_type', 'PICKUP_BALANCE_REMITTANCE')
+                ->latest('id')
+                ->first()
+            : null;
+
+        return view('admin.reservations.show', compact('reservation', 'cancellationPolicy', 'activeRiders', 'pickupRemittanceEntry'));
+    }
+
+    /**
+     * Display printable Reservation Receipt as proof of the transaction.
+     */
+    public function receipt(Reservation $reservation)
+    {
+        $reservation->load(['product.category', 'customer', 'order']);
+
+        return view('admin.reservations.receipt', compact('reservation'));
     }
 
     /**
@@ -197,14 +280,29 @@ class ReservationController extends Controller
         }
 
         $reservation->load('product');
-        $products = $this->formatProductsForForm($reservation->product_id, $reservation->id);
+        $includedIds = array_values(array_unique(array_map(
+            fn ($item) => (int) $item['product_id'],
+            $reservation->lineItems()
+        )));
+        $products = $this->formatProductsForForm($includedIds, $reservation->id);
         $customers = User::where('role', 'customer')
             ->where('status', 'active')
             ->orderBy('name')
             ->get(['id', 'name', 'email', 'phone']);
         $cancellationPolicy = SettingService::getReservationCancellationPolicy();
+        $storeTimeSlots = Reservation::availableTimeSlots();
+        $earliestValidDate = Reservation::earliestReservableDate();
+        $isStoreClosedToday = Reservation::isStoreClosedForToday();
 
-        return view('admin.reservations.edit', compact('reservation', 'products', 'customers', 'cancellationPolicy'));
+        return view('admin.reservations.edit', compact(
+            'reservation',
+            'products',
+            'customers',
+            'cancellationPolicy',
+            'storeTimeSlots',
+            'earliestValidDate',
+            'isStoreClosedToday'
+        ));
     }
 
     /**
@@ -213,17 +311,45 @@ class ReservationController extends Controller
     public function update(Request $request, Reservation $reservation)
     {
         $isCancelling = $request->input('status') === Reservation::STATUS_CANCELLED;
+        $isCompleting = $request->input('status') === Reservation::STATUS_COMPLETED;
+        $hasItemsArray = is_array($request->input('items')) && count($request->input('items')) > 0;
 
-        $validated = $request->validate([
+        $rules = [
             'customer_id' => 'nullable|exists:users,id',
             'customer_name' => 'required|string|max:150',
-            'contact_number' => 'required|string|max:50',
-            'product_id' => 'required|exists:products,id',
-            'size' => 'nullable|string|max:20',
-            'quantity' => 'required|integer|min:15',
-            'unit_price' => 'nullable|numeric|min:0',
+            'contact_number' => ['required', 'string', 'regex:/^09\d{9}$/'],
             'reservation_date' => 'required|date',
-            'pickup_date' => 'required|date|after_or_equal:reservation_date',
+            'pickup_date' => [
+                'required',
+                'date',
+                function (string $attribute, mixed $value, \Closure $fail) use ($isCancelling, $isCompleting) {
+                    if ($isCancelling || $isCompleting) {
+                        return;
+                    }
+                    $err = Reservation::validateSchedule((string) $value, null);
+                    if ($err !== null) {
+                        $fail($err);
+                    }
+                },
+            ],
+            'pickup_time' => [
+                'nullable',
+                'string',
+                'max:10',
+                function (string $attribute, mixed $value, \Closure $fail) use ($request, $isCancelling, $isCompleting) {
+                    if ($isCancelling || $isCompleting || $value === null || trim((string) $value) === '') {
+                        return;
+                    }
+                    $pickupDate = (string) $request->input('pickup_date', '');
+                    if ($pickupDate === '') {
+                        return;
+                    }
+                    $err = Reservation::validateSchedule($pickupDate, (string) $value);
+                    if ($err !== null) {
+                        $fail($err);
+                    }
+                },
+            ],
             'down_payment' => $isCancelling ? 'nullable|numeric|min:0' : 'required|numeric|gt:0',
             'payment_status' => $isCancelling ? 'nullable|in:Unpaid,Partially Paid,Fully Paid' : 'nullable|in:Partially Paid,Fully Paid',
             'status' => 'required|in:Pending,Confirmed,Ready for Pickup,Completed,Cancelled',
@@ -231,13 +357,41 @@ class ReservationController extends Controller
             'payment_method' => 'nullable|in:cash,gcash,card,other',
             'cancellation_reason' => 'nullable|string|max:255',
             'cancellation_initiated_by' => 'nullable|in:customer,business',
-        ], [
+        ];
+
+        if ($hasItemsArray) {
+            $rules['items'] = 'required|array|min:1';
+            $rules['items.*.product_id'] = 'required|exists:products,id';
+            $rules['items.*.size'] = 'nullable|string|max:20';
+            $rules['items.*.quantity'] = 'required|integer|min:1';
+            $rules['items.*.unit_price'] = 'nullable|numeric|min:0';
+        } else {
+            $rules['product_id'] = 'required|exists:products,id';
+            $rules['size'] = 'nullable|string|max:20';
+            $rules['quantity'] = 'required|integer|min:15';
+            $rules['unit_price'] = 'nullable|numeric|min:0';
+        }
+
+        $validated = $request->validate($rules, [
+            'contact_number.regex' => 'Invalid number',
             'quantity.min' => 'Minimum reservation is 15 pieces of products.',
-            'pickup_date.after_or_equal' => 'Scheduled pickup date must be on or after the reservation date.',
-            'down_payment.required' => 'A down payment greater than ₱0.00 is required to save a reservation.',
-            'down_payment.gt' => 'Down payment must be greater than ₱0.00.',
+            'items.required' => 'Please add at least one product to the reservation.',
+            'items.*.product_id.required' => 'Please select a product for each item.',
+            'items.*.quantity.min' => 'Each product quantity must be at least 1.',
+            'down_payment.required' => 'A 50% downpayment is required upon reservation.',
+            'down_payment.gt' => 'A 50% downpayment is required upon reservation.',
             'payment_status.in' => 'Unpaid reservations are not allowed. Please select Partially Paid or Fully Paid.',
         ]);
+
+        if ($hasItemsArray && !$isCancelling) {
+            $totalQty = collect($validated['items'])->sum(fn ($item) => (int) ($item['quantity'] ?? 0));
+            if ($totalQty < Reservation::MIN_QUANTITY) {
+                return redirect()
+                    ->back()
+                    ->withInput()
+                    ->withErrors(['items' => 'Minimum reservation is 15 pieces of products.']);
+            }
+        }
 
         try {
             $updated = ReservationService::update($reservation, $validated, auth()->id(), $request->ip());
@@ -272,6 +426,57 @@ class ReservationController extends Controller
     }
 
     /**
+     * Approve a submitted 50% downpayment proof (or Cash at Store) and confirm the reservation.
+     */
+    public function approveDownpayment(Request $request, Reservation $reservation)
+    {
+        abort_if(auth()->user()?->role !== 'admin', 403, 'Only admins can verify payments.');
+
+        try {
+            $confirmed = ReservationService::approveDownpayment($reservation, auth()->id(), $request->ip());
+
+            return redirect()
+                ->back()
+                ->with('success', "50% downpayment verified for {$confirmed->reservation_code}. Reservation is now Confirmed and the customer has been notified.");
+        } catch (\Exception $e) {
+            return redirect()
+                ->back()
+                ->with('error', $e->getMessage());
+        }
+    }
+
+    /**
+     * Reject a submitted downpayment proof and notify the customer to re-upload.
+     */
+    public function rejectDownpayment(Request $request, Reservation $reservation)
+    {
+        abort_if(auth()->user()?->role !== 'admin', 403, 'Only admins can reject payments.');
+
+        $validated = $request->validate([
+            'rejection_reason' => 'required|string|max:255',
+        ], [
+            'rejection_reason.required' => 'Please enter a short reason for rejecting the payment proof.',
+        ]);
+
+        try {
+            $updated = ReservationService::rejectDownpayment(
+                $reservation,
+                $validated['rejection_reason'],
+                auth()->id(),
+                $request->ip()
+            );
+
+            return redirect()
+                ->back()
+                ->with('success', "Payment proof rejected for {$updated->reservation_code}. The customer has been notified to re-upload.");
+        } catch (\Exception $e) {
+            return redirect()
+                ->back()
+                ->with('error', $e->getMessage());
+        }
+    }
+
+    /**
      * Mark a Confirmed reservation as Ready for Pickup without duplicating stock allocation.
      */
     public function markReady(Request $request, Reservation $reservation)
@@ -295,20 +500,33 @@ class ReservationController extends Controller
     public function complete(Request $request, Reservation $reservation)
     {
         $request->validate([
-            'payment_method' => 'nullable|in:cash,gcash,card,other',
+            'payment_method' => 'nullable|in:cash,gcash,card,other,Cash,GCash,Card,Other',
         ]);
+
+        $remainingBeforeComplete = round(max(0.0, (float) $reservation->remaining_balance), 2);
+        $rawMethod = trim((string) $request->input('payment_method', 'cash'));
+        $methodLabel = match (strtolower($rawMethod)) {
+            'gcash' => 'GCash',
+            'card' => 'Card',
+            'other' => 'Other',
+            default => 'Cash',
+        };
 
         try {
             $completed = ReservationService::complete(
                 $reservation,
                 auth()->id(),
                 $request->ip(),
-                $request->input('payment_method', 'cash')
+                $rawMethod
             );
+
+            $balanceNote = $remainingBeforeComplete > 0
+                ? ' Remaining balance of ₱' . number_format($remainingBeforeComplete, 2) . " collected and remitted by Admin via {$methodLabel}."
+                : ' Fully paid.';
 
             return redirect()
                 ->back()
-                ->with('success', "Reservation {$completed->reservation_code} completed! Physical stock deducted, reserved stock released, and ₱" . number_format((float) $completed->total_amount, 2) . " logged in sales reports.");
+                ->with('success', "Pick-up reservation {$completed->reservation_code} completed!{$balanceNote}");
         } catch (\Exception $e) {
             return redirect()
                 ->back()
@@ -338,13 +556,14 @@ class ReservationController extends Controller
                 $request->ip()
             );
 
-            $codText = (float) $dispatched->remaining_balance > 0
-                ? 'Pending Balance to Collect (COD): ₱' . number_format((float) $dispatched->remaining_balance, 2)
+            $codAmount = (float) ($dispatched->order?->pending_balance ?? $dispatched->remaining_balance);
+            $codText = $codAmount > 0
+                ? 'Amount to Collect (COD): ₱' . number_format($codAmount, 2)
                 : 'Fully Paid (₱0.00 to Collect)';
 
             return redirect()
                 ->route('admin.reservations.show', $dispatched->id)
-                ->with('success', "Reservation {$dispatched->reservation_code} converted to Rider Delivery and dispatched to {$dispatched->rider?->name}. {$codText}.");
+                ->with('success', "Reservation {$dispatched->reservation_code} dispatched to Rider {$dispatched->rider?->name}. {$codText}.");
         } catch (\Exception $e) {
             return redirect()
                 ->back()
@@ -395,7 +614,7 @@ class ReservationController extends Controller
     public function confirmRefund(Request $request, Reservation $reservation)
     {
         $validated = $request->validate([
-            'refund_method' => 'required|in:Cash,GCash,Bank Transfer,Other',
+            'refund_method' => 'required|in:Cash,GCash,Other',
             'refund_reference' => 'nullable|string|max:100',
         ]);
 
@@ -421,25 +640,49 @@ class ReservationController extends Controller
     /**
      * Prepare product dataset for Reservation create/edit forms with real non-expired stock & batch expiry metadata.
      */
-    protected function formatProductsForForm(?int $includeProductId = null, ?int $excludeReservationId = null)
+    protected function formatProductsForForm(int|array|null $includeProductIds = null, ?int $excludeReservationId = null)
     {
-        $today = now()->toDateString();
+        $today = \Carbon\Carbon::now(Reservation::STORE_TIMEZONE)->toDateString();
+        $includedIds = is_array($includeProductIds)
+            ? array_values(array_filter(array_map('intval', $includeProductIds)))
+            : ($includeProductIds ? [(int) $includeProductIds] : []);
+
+        $allocatedReservations = Reservation::whereIn('status', Reservation::ALLOCATED_STATUSES)
+            ->when($excludeReservationId, fn ($rq) => $rq->where('id', '!=', $excludeReservationId))
+            ->get();
+
+        $allocationsByProduct = [];
+        foreach ($allocatedReservations as $res) {
+            $pickupDateStr = $res->pickup_date?->toDateString();
+            if (!$pickupDateStr) {
+                continue;
+            }
+            foreach ($res->lineItems() as $item) {
+                $allocQty = (int) ($item['allocated_quantity'] ?? 0);
+                if ($allocQty <= 0) {
+                    continue;
+                }
+                $pid = (int) $item['product_id'];
+                $allocationsByProduct[$pid][] = [
+                    'pickup_date' => $pickupDateStr,
+                    'allocated_quantity' => $allocQty,
+                ];
+            }
+        }
 
         return Product::with([
             'category',
             'inventories' => fn ($q) => $q->where('remaining_stock', '>', 0)->orderBy('expiration_date', 'asc'),
-            'reservations' => fn ($q) => $q->whereIn('status', Reservation::ALLOCATED_STATUSES)
-                ->when($excludeReservationId, fn ($rq) => $rq->where('id', '!=', $excludeReservationId)),
         ])
-            ->where(function ($q) use ($includeProductId) {
+            ->where(function ($q) use ($includedIds) {
                 $q->where('status', 'active');
-                if ($includeProductId) {
-                    $q->orWhere('id', $includeProductId);
+                if (!empty($includedIds)) {
+                    $q->orWhereIn('id', $includedIds);
                 }
             })
             ->orderBy('product_name')
             ->get()
-            ->map(function ($product) use ($today) {
+            ->map(function ($product) use ($today, $allocationsByProduct) {
                 $sizesWithPrices = [];
                 foreach ($product->available_sizes as $size) {
                     $sizesWithPrices[] = [
@@ -486,10 +729,7 @@ class ReservationController extends Controller
                     ]];
                 }
 
-                $activeAllocations = $product->reservations->map(fn ($r) => [
-                    'pickup_date' => $r->pickup_date->toDateString(),
-                    'allocated_quantity' => (int) $r->allocated_quantity,
-                ])->values()->all();
+                $activeAllocations = $allocationsByProduct[$product->id] ?? [];
 
                 return [
                     'id' => $product->id,

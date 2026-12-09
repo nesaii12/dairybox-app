@@ -105,11 +105,11 @@ class InventoryService
 
         $availableOverall = self::getAvailableStock($product);
 
-        $alreadyReservedForDateOrLater = (int) Reservation::where('product_id', $product->id)
-            ->whereIn('status', Reservation::ALLOCATED_STATUSES)
+        $alreadyReservedForDateOrLater = Reservation::whereIn('status', Reservation::ALLOCATED_STATUSES)
             ->whereDate('pickup_date', '>=', $pickupDate)
             ->when($excludeReservationId, fn ($q) => $q->where('id', '!=', $excludeReservationId))
-            ->sum('allocated_quantity');
+            ->get()
+            ->sum(fn (Reservation $r) => $r->allocatedQuantityForProduct($product->id));
 
         $netEligibleForDate = max(0, $eligibleBatchStock - $alreadyReservedForDateOrLater);
 
@@ -157,8 +157,16 @@ class InventoryService
                 );
             }
 
+            $hasBatchNumberCol = Inventory::hasBatchNumberColumn();
+            $hasStockInDateCol = Inventory::hasStockInDateColumn();
+
+            if ($hasStockInDateCol) {
+                $batchQuery->orderByRaw('COALESCE(stock_in_date, DATE(created_at)) ASC');
+            }
+
             $batches = $batchQuery
                 ->orderBy('created_at', 'asc') // Oldest batches first (FIFO)
+                ->orderBy('id', 'asc')
                 ->lockForUpdate()
                 ->get();
 
@@ -185,7 +193,7 @@ class InventoryService
 
                 // Record explicit stock-out transaction log for this batch consumption
                 if ($deductedFromBatch > 0) {
-                    Inventory::create([
+                    $logData = [
                         'product_id' => $productId,
                         'stock_in' => 0,
                         'stock_out' => $deductedFromBatch,
@@ -193,7 +201,14 @@ class InventoryService
                         'manufacturing_date' => $batch->manufacturing_date,
                         'expiration_date' => $batch->expiration_date,
                         'remarks' => $remarks,
-                    ]);
+                    ];
+                    if ($hasBatchNumberCol) {
+                        $logData['batch_number'] = $batch->displayBatchNumber();
+                    }
+                    if ($hasStockInDateCol) {
+                        $logData['stock_in_date'] = $batch->stock_in_date;
+                    }
+                    Inventory::create($logData);
                 }
             }
 
@@ -230,7 +245,7 @@ class InventoryService
     }
 
     /**
-     * Add stock as a new FIFO batch.
+     * Add stock as a new, separate FIFO batch with explicit quantity, stock-in date, and batch number.
      *
      * @param  bool  $enforceStockLimit  When true (new products & manual Stock In), prevents physical stock from exceeding MAX_STOCK_LIMIT.
      *
@@ -242,48 +257,127 @@ class InventoryService
         ?string $expirationDate = null,
         string $remarks = 'Stock In',
         ?string $manufacturingDate = null,
-        bool $enforceStockLimit = false
-    ): void {
-        DB::transaction(function () use ($productId, $quantity, $expirationDate, $remarks, $manufacturingDate, $enforceStockLimit) {
-            $product = Product::where('id', $productId)->lockForUpdate()->firstOrFail();
+        bool $enforceStockLimit = false,
+        ?string $stockInDate = null,
+        ?string $batchNumber = null,
+        ?\Carbon\Carbon $stockInTimestamp = null
+    ): Inventory {
+        return DB::transaction(function () use ($productId, $quantity, $expirationDate, $remarks, $manufacturingDate, $enforceStockLimit, $stockInDate, $batchNumber, $stockInTimestamp) {
+            $product = Product::where('id', $productId)->with('category')->lockForUpdate()->firstOrFail();
 
             if ($enforceStockLimit && ((int) $product->stock + $quantity) > self::MAX_STOCK_LIMIT) {
                 throw new \Exception(self::stockLimitExceededMessage($product, $quantity));
             }
 
-            $resolvedMfgDate = $manufacturingDate ?? $product->manufacturing_date?->toDateString();
+            $recordedAt = $stockInTimestamp ? $stockInTimestamp->copy() : now('Asia/Manila');
+            $resolvedStockInDate = $stockInDate ?: $recordedAt->toDateString();
+            $resolvedMfgDate = $manufacturingDate ?? $product->manufacturing_date?->toDateString() ?? $resolvedStockInDate;
 
-            Inventory::create([
+            $resolvedExpirationDate = $expirationDate;
+            if ($resolvedExpirationDate === null || trim((string) $resolvedExpirationDate) === '') {
+                $shelfLifeDays = $product->resolveShelfLifeDays();
+                $resolvedExpirationDate = $shelfLifeDays !== null
+                    ? \Carbon\Carbon::parse($resolvedStockInDate, 'Asia/Manila')->addDays($shelfLifeDays)->toDateString()
+                    : $product->expiration_date?->toDateString();
+            }
+
+            $resolvedBatchNumber = trim((string) $batchNumber) !== ''
+                ? trim((string) $batchNumber)
+                : Inventory::generateNextBatchNumber($resolvedStockInDate);
+
+            $batchData = [
                 'product_id' => $productId,
                 'stock_in' => $quantity,
                 'stock_out' => 0,
                 'remaining_stock' => $quantity,
                 'manufacturing_date' => $resolvedMfgDate,
-                'expiration_date' => $expirationDate ?? $product->expiration_date?->toDateString(),
+                'expiration_date' => $resolvedExpirationDate,
                 'remarks' => $remarks,
-            ]);
+            ];
+
+            if (Inventory::hasBatchNumberColumn()) {
+                $batchData['batch_number'] = $resolvedBatchNumber;
+            }
+            if (Inventory::hasStockInDateColumn()) {
+                $batchData['stock_in_date'] = $resolvedStockInDate;
+            }
+
+            $batch = Inventory::create($batchData);
+            if ($stockInTimestamp) {
+                $batch->created_at = $recordedAt;
+                $batch->updated_at = $recordedAt;
+                $batch->save();
+            }
 
             $product->stock += $quantity;
 
-            if ($manufacturingDate) {
-                $product->manufacturing_date = $manufacturingDate;
+            if ($manufacturingDate || !$product->manufacturing_date) {
+                $product->manufacturing_date = $resolvedMfgDate;
             }
 
-            if ($expirationDate) {
+            if ($resolvedExpirationDate) {
                 // Keep expiration_date pointing to the nearest expiring batch
                 $nearestBatch = Inventory::where('product_id', $productId)
                     ->where('remaining_stock', '>', 0)
                     ->whereNotNull('expiration_date')
                     ->orderBy('expiration_date', 'asc')
                     ->first();
-                $product->expiration_date = $nearestBatch ? $nearestBatch->expiration_date : $expirationDate;
+                $product->expiration_date = $nearestBatch ? $nearestBatch->expiration_date : $resolvedExpirationDate;
                 if ($nearestBatch?->manufacturing_date) {
                     $product->manufacturing_date = $nearestBatch->manufacturing_date;
                 }
             }
 
             $product->save();
+
+            return $batch;
         });
+    }
+
+    /**
+     * Fetch active inventory batches with upcoming expiration dates (today onward),
+     * ordered from nearest expiration date first.
+     */
+    public static function getUpcomingExpiryBatches(?int $withinDays = null): \Illuminate\Support\Collection
+    {
+        $todayCarbon = now('Asia/Manila')->startOfDay();
+        $today = $todayCarbon->toDateString();
+
+        $query = Inventory::with(['product.category'])
+            ->where('remaining_stock', '>', 0)
+            ->whereNotNull('expiration_date')
+            ->whereDate('expiration_date', '>=', $today)
+            ->whereHas('product', function ($q) {
+                $q->where('stock', '>', 0);
+            })
+            ->orderBy('expiration_date', 'asc')
+            ->orderBy('id', 'asc');
+
+        if ($withinDays !== null) {
+            $cutoff = $todayCarbon->copy()->addDays($withinDays)->toDateString();
+            $query->whereDate('expiration_date', '<=', $cutoff);
+        }
+
+        return $query->get()->map(function (Inventory $batch) use ($todayCarbon) {
+            $expDate = \Carbon\Carbon::parse($batch->expiration_date)->startOfDay();
+            $daysLeft = (int) $todayCarbon->diffInDays($expDate, false);
+
+            return [
+                'batch_id' => $batch->id,
+                'product_id' => $batch->product_id,
+                'product_name' => $batch->product?->product_name ?? 'Unknown Product',
+                'size' => $batch->product?->size,
+                'category_name' => $batch->product?->category?->category_name,
+                'image' => $batch->product?->image,
+                'batch_number' => $batch->displayBatchNumber(),
+                'stock_quantity' => (int) $batch->remaining_stock,
+                'product_stock' => (int) ($batch->product?->stock ?? 0),
+                'expiration_date' => $expDate->toDateString(),
+                'expiration_label' => $expDate->format('M d, Y'),
+                'days_left' => $daysLeft,
+                'is_urgent' => $daysLeft <= 7,
+            ];
+        })->values();
     }
 
     /**
@@ -297,9 +391,9 @@ class InventoryService
             $batchesRemaining = Inventory::where('product_id', $product->id)->sum('remaining_stock');
             $product->stock = (int) $batchesRemaining;
 
-            $reservedTotal = (int) Reservation::where('product_id', $product->id)
-                ->whereIn('status', Reservation::ALLOCATED_STATUSES)
-                ->sum('allocated_quantity');
+            $reservedTotal = (int) Reservation::whereIn('status', Reservation::ALLOCATED_STATUSES)
+                ->get()
+                ->sum(fn (Reservation $r) => $r->allocatedQuantityForProduct($product->id));
             $product->reserved_stock = max(0, $reservedTotal);
 
             $nearestBatch = Inventory::where('product_id', $product->id)

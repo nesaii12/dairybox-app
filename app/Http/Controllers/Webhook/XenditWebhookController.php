@@ -57,7 +57,7 @@ class XenditWebhookController extends Controller
             if (!$order->isPaid()) {
                 $order->update([
                     'payment_status' => 'paid',
-                    'order_status' => 'Confirmed',
+                    'order_status' => 'Preparing',
                     'payment_channel' => $paymentMethod,
                     'paid_at' => !empty($payload['paid_at']) ? \Carbon\Carbon::parse($payload['paid_at']) : now(),
                 ]);

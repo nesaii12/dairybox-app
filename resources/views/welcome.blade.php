@@ -4,6 +4,10 @@
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
         <meta name="csrf-token" content="{{ csrf_token() }}">
+        @auth
+        <meta name="user-id" content="{{ auth()->id() }}">
+        <meta name="user-role" content="{{ auth()->user()->role }}">
+        @endauth
 
         <title>DairyBox — Fresh dairy, delivered with care.</title>
         <!-- Favicon Links -->
@@ -105,7 +109,7 @@
                                     <button id="notificationBellBtn" class="relative p-2 text-slate-700 hover:text-sky-600 hover:bg-white/60 rounded-xl transition-all cursor-pointer focus:outline-none" title="Notifications">
                                         <i class="bi bi-bell text-xl"></i>
                                         @if($notifCount > 0)
-                                            <span class="absolute top-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[9px] font-bold text-white ring-2 ring-white animate-pulse">
+                                            <span class="absolute top-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[9px] font-bold text-white ring-2 ring-white">
                                                 {{ $notifCount }}
                                             </span>
                                         @endif
@@ -234,159 +238,50 @@
         </nav>
 
         <!-- Main Workspace Content (z-10 over full-bleed slideshow) -->
-        <main class="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 pb-24 md:pb-12 space-y-10 sm:space-y-14">
+        <main class="relative z-10 flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-20 pb-24 md:pb-16 flex items-center">
+            <!-- Focused Hero Section -->
+            <section id="heroInteractiveSection" class="w-full max-w-2xl space-y-6">
+                <h1 class="text-4xl sm:text-6xl font-bold text-white tracking-tight leading-[1.1] font-serif drop-shadow-md">
+                    Fresh dairy, <br><span class="italic text-sky-300 font-normal">delivered</span> with care.
+                </h1>
 
-            <!-- Hero Section -->
-            <section id="heroInteractiveSection" class="space-y-8">
-                <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-                    <!-- Hero Left Column -->
-                    <div class="lg:col-span-6 space-y-6">
-                        <!-- Tagline badge -->
-                        <div class="inline-flex items-center space-x-1.5 py-1 px-3.5 rounded-full bg-amber-400/25 backdrop-blur-md border border-amber-200/40 text-[11px] font-bold text-amber-100 uppercase tracking-wide shadow-sm">
-                            <i class="bi bi-sprout-fill text-amber-300"></i>
-                            <span>Farm to doorstep in hours</span>
-                        </div>
+                <p class="text-white/90 text-sm sm:text-base leading-relaxed max-w-xl drop-shadow-sm">
+                    Fresh carabao and cow milk, ice cream, and yogurt — order online for store pick-up or delivery.
+                </p>
 
-                        <!-- Headline -->
-                        <h1 class="text-4xl sm:text-6xl font-bold text-white tracking-tight leading-[1.1] font-serif drop-shadow-md">
-                            Fresh dairy, <br><span class="italic text-sky-300 font-normal">delivered</span> with care.
-                        </h1>
-
-                        <!-- Paragraph -->
-                        <p class="text-amber-50/95 text-sm sm:text-base leading-relaxed max-w-lg drop-shadow-sm">
-                            Carabao and cow milk, hand-churned ice cream, and creamy yogurt — ordered online, kept cold, and at your door the same day.
-                        </p>
-
-                        <!-- CTA Buttons -->
-                        <div class="flex flex-wrap items-center gap-4 pt-1">
-                            <a href="{{ route('customer.catalog') }}" class="inline-flex items-center space-x-2 py-3 px-6 rounded-2xl text-sm font-bold text-white bg-sky-600/90 hover:bg-sky-500 backdrop-blur-sm transition-all shadow-lg shadow-sky-950/30 hover:shadow-xl active:scale-95">
-                                <span>Shop the catalog</span>
-                                <i class="bi bi-arrow-right"></i>
+                <!-- Primary Actions -->
+                <div class="flex flex-wrap items-center gap-3 pt-1">
+                    <a href="{{ route('customer.catalog') }}" class="inline-flex items-center gap-2 py-3 px-6 rounded-xl text-sm font-bold text-white bg-sky-600 hover:bg-sky-500 transition shadow-lg">
+                        <span>Shop Now</span>
+                        <i class="bi bi-arrow-right"></i>
+                    </a>
+                    @auth
+                        @if(auth()->user()->role === 'customer')
+                            <a href="{{ route('customer.orders.index') }}" class="inline-flex items-center justify-center py-3 px-6 rounded-xl text-sm font-bold text-white bg-white/20 hover:bg-white/30 backdrop-blur-md transition border border-white/35">
+                                My Orders
                             </a>
-                            @guest
-                                <a href="{{ route('register') }}" class="inline-flex items-center justify-center py-3 px-6 rounded-2xl text-sm font-bold text-white bg-white/20 hover:bg-white/30 backdrop-blur-md transition-all border border-white/35 shadow-lg active:scale-95">
-                                    Create an account
-                                </a>
-                            @endguest
-                        </div>
-
-                        <!-- Reservation Contact Notice (See-Through Glass Card) -->
-                        <div class="bg-black/25 backdrop-blur-md border border-white/30 rounded-2xl p-4 shadow-lg max-w-lg space-y-2">
-                            <div class="flex items-center gap-2 text-xs font-bold text-white">
-                                <span class="w-6 h-6 rounded-lg bg-sky-400/20 text-sky-300 border border-sky-300/30 flex items-center justify-center shrink-0">
-                                    <i class="bi bi-calendar2-check-fill text-xs"></i>
-                                </span>
-                                <span>For reservations, please contact us:</span>
-                            </div>
-                            <div class="flex flex-wrap items-center gap-x-5 gap-y-2 pl-8 text-xs text-white/90">
-                                <span class="inline-flex items-center gap-1.5 font-semibold">
-                                    <i class="bi bi-facebook text-sky-300"></i>
-                                    <span>FB Page: <strong class="text-white">Dairybox Trinidad</strong></span>
-                                </span>
-                                <a href="tel:09503845678" class="inline-flex items-center gap-1.5 font-semibold hover:text-sky-200 transition-colors">
-                                    <i class="bi bi-telephone-fill text-emerald-300"></i>
-                                    <span>Contact No.: <strong class="text-white font-mono">09503845678</strong></span>
-                                </a>
-                            </div>
-                        </div>
-
-                        <!-- Stars Review Badge -->
-                        <div class="flex items-center space-x-3 pt-4 border-t border-white/25 w-fit">
-                            <div class="flex text-amber-300 space-x-0.5 text-xs drop-shadow-xs">
-                                <i class="bi bi-star-fill"></i>
-                                <i class="bi bi-star-fill"></i>
-                                <i class="bi bi-star-fill"></i>
-                                <i class="bi bi-star-fill"></i>
-                                <i class="bi bi-star-fill"></i>
-                            </div>
-                            <span class="text-xs font-semibold text-white/95 drop-shadow-xs">Loved by 2,400+ families across the region.</span>
-                        </div>
-                    </div>
-
-                    <!-- Hero Right Column (4 See-Through Glass Feature Cards Stacked Vertically on Right Edge) -->
-                    <div class="lg:col-span-6 flex justify-center lg:justify-end">
-                        <div class="w-full sm:max-w-xs lg:w-60 flex flex-col gap-3">
-                            <!-- Feature 1 -->
-                            <div class="bg-black/25 backdrop-blur-md border border-white/30 rounded-2xl px-4 py-3.5 flex items-center gap-3.5 shadow-lg hover:bg-black/35 transition-all duration-300">
-                                <div class="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-300/30 text-amber-300 flex items-center justify-center shrink-0">
-                                    <svg class="w-5 h-5 text-amber-300" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 2h6M9 6h6m-7 4v10a2 2 0 002 2h6a2 2 0 002-2V10M8 10c0-2 2-3 4-3s4 1 4 3" />
-                                    </svg>
-                                </div>
-                                <div class="min-w-0">
-                                    <h3 class="text-sm font-bold text-white leading-tight drop-shadow-xs">Carabao Milk</h3>
-                                    <p class="text-[11px] text-white/85 mt-0.5">Rich & creamy</p>
-                                </div>
-                            </div>
-
-                            <!-- Feature 2 -->
-                            <div class="bg-black/25 backdrop-blur-md border border-white/30 rounded-2xl px-4 py-3.5 flex items-center gap-3.5 shadow-lg hover:bg-black/35 transition-all duration-300">
-                                <div class="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-300/30 text-amber-300 flex items-center justify-center shrink-0">
-                                    <svg class="w-5 h-5 text-amber-300" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v18M3 12h18m-3-6L6 18M6 6l12 12" />
-                                    </svg>
-                                </div>
-                                <div class="min-w-0">
-                                    <h3 class="text-sm font-bold text-white leading-tight drop-shadow-xs">Cold-chain</h3>
-                                    <p class="text-[11px] text-white/85 mt-0.5">0-4 °C all the way</p>
-                                </div>
-                            </div>
-
-                            <!-- Feature 3 -->
-                            <div class="bg-black/25 backdrop-blur-md border border-white/30 rounded-2xl px-4 py-3.5 flex items-center gap-3.5 shadow-lg hover:bg-black/35 transition-all duration-300">
-                                <div class="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-300/30 text-amber-300 flex items-center justify-center shrink-0">
-                                    <svg class="w-5 h-5 text-amber-300" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 17a2 2 0 11-4 0 2 2 0 014 0zM19 17a2 2 0 11-4 0 2 2 0 014 0zM13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10M13 8h7a1 1 0 011 1v7H13M13 12h8" />
-                                    </svg>
-                                </div>
-                                <div class="min-w-0">
-                                    <h3 class="text-sm font-bold text-white leading-tight drop-shadow-xs">Same-day</h3>
-                                    <p class="text-[11px] text-white/85 mt-0.5">Delivery or pickup</p>
-                                </div>
-                            </div>
-
-                            <!-- Feature 4 -->
-                            <div class="bg-black/25 backdrop-blur-md border border-white/30 rounded-2xl px-4 py-3.5 flex items-center gap-3.5 shadow-lg hover:bg-black/35 transition-all duration-300">
-                                <div class="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-300/30 text-amber-300 flex items-center justify-center shrink-0">
-                                    <svg class="w-5 h-5 text-amber-300" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                                    </svg>
-                                </div>
-                                <div class="min-w-0">
-                                    <h3 class="text-sm font-bold text-white leading-tight drop-shadow-xs">Trusted</h3>
-                                    <p class="text-[11px] text-white/85 mt-0.5">Pasteurized & tested</p>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+                        @elseif(auth()->user()->role === 'admin')
+                            <a href="{{ route('admin.dashboard') }}" class="inline-flex items-center justify-center py-3 px-6 rounded-xl text-sm font-bold text-white bg-white/20 hover:bg-white/30 backdrop-blur-md transition border border-white/35">
+                                Open Admin Dashboard
+                            </a>
+                        @elseif(auth()->user()->role === 'rider')
+                            <a href="{{ route('rider.dashboard') }}" class="inline-flex items-center justify-center py-3 px-6 rounded-xl text-sm font-bold text-white bg-white/20 hover:bg-white/30 backdrop-blur-md transition border border-white/35">
+                                Open Rider Dashboard
+                            </a>
+                        @endif
+                    @else
+                        <a href="{{ route('register') }}" class="inline-flex items-center justify-center py-3 px-6 rounded-xl text-sm font-bold text-white bg-white/20 hover:bg-white/30 backdrop-blur-md transition border border-white/35">
+                            Create Account
+                        </a>
+                    @endauth
                 </div>
-            </section>
 
-            <!-- Subscribe Call to Action Banner (See-Through Frosted Glass) -->
-            <section>
-                <div class="bg-black/25 backdrop-blur-md border border-white/30 rounded-3xl sm:rounded-[32px] p-6 sm:p-12 text-center space-y-6 relative overflow-hidden shadow-xl">
-                    <div class="max-w-xl mx-auto space-y-3">
-                        <h2 class="text-2xl sm:text-3xl font-bold text-white tracking-tight font-serif drop-shadow-xs">Subscribe to a weekly DairyBox</h2>
-                        <p class="text-amber-50/90 text-xs sm:text-sm leading-relaxed">Skip, swap, or cancel anytime. Fresh batches every Friday.</p>
-                    </div>
-
-                    <div class="pt-2">
-                        @auth
-                            @if(auth()->user()->role === 'customer')
-                                <a href="{{ route('customer.catalog') }}" class="inline-flex items-center justify-center py-2.5 px-6 rounded-xl text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 transition-all shadow-md shadow-sky-950/30 active:scale-95">
-                                    Start shopping
-                                </a>
-                            @else
-                                <a href="{{ url('/') }}" class="inline-flex items-center justify-center py-2.5 px-6 rounded-xl text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 transition-all shadow-md shadow-sky-950/30 active:scale-95 cursor-not-allowed opacity-80">
-                                    Start shopping
-                                </a>
-                            @endif
-                        @else
-                            <a href="{{ route('login') }}" class="inline-flex items-center justify-center py-2.5 px-6 rounded-xl text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 transition-all shadow-md shadow-sky-950/30 active:scale-95">
-                                Start shopping
-                            </a>
-                        @endauth
-                    </div>
+                <!-- Compact Reservation Contact Strip -->
+                <div class="inline-flex flex-wrap items-center gap-x-4 gap-y-1.5 bg-black/30 backdrop-blur-md border border-white/25 rounded-xl px-4 py-2.5 text-xs text-white/90">
+                    <span class="font-bold text-white">Reservations:</span>
+                    <span>FB Page: <strong class="text-white">Dairybox Trinidad</strong></span>
+                    <span class="text-white/40">&middot;</span>
+                    <a href="tel:09503845678" class="hover:text-sky-200 transition font-mono font-semibold text-white">09503845678</a>
                 </div>
             </section>
         </main>
@@ -574,5 +469,8 @@
         </script>
         @endif
 
+        @auth
+            <x-transaction-chat-drawer />
+        @endauth
     </body>
 </html>

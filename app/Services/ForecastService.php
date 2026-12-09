@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\DB;
 
 class ForecastService
 {
+    public const BUSINESS_START_YEAR = 2025;
+
     /**
      * Determine the active rolling year-over-year forecast window and data archival status.
      * 
@@ -71,15 +73,14 @@ class ForecastService
      * Uses the basis year (2026 Full-Year Sales) as the foundational baseline to project target demand (2027 Demand).
      * Excludes any archived years (e.g. 2025 data is excluded once 2027 arrives).
      */
-    public static function predictProductDemand(int $productId, string $targetMonthYear): float
+    public static function predictProductDemand(int $productId, string $targetMonthYear, ?int $explicitBasisYear = null): float
     {
         $window = self::getRollingWindow();
-        $basisYear = $window['basis_year'];
-        $targetYear = $window['target_year'];
-        $archivedYears = $window['archived_years'];
-
         $targetParts = explode('-', $targetMonthYear);
+        $requestedYear = isset($targetParts[0]) ? (int) $targetParts[0] : $window['target_year'];
         $targetCalMonth = isset($targetParts[1]) ? (int) $targetParts[1] : 1;
+        $basisYear = $explicitBasisYear ?? ($requestedYear - 1);
+        $archivedYears = $explicitBasisYear !== null ? [] : $window['archived_years'];
         $dateExpr = "COALESCE(sales.sales_date, DATE(orders.created_at))";
 
         // Query product sales, strictly excluding archived data
@@ -111,8 +112,12 @@ class ForecastService
             return 0.0;
         }
 
-        // 1. Primary Baseline: Basis Year (2026 Full-Year Sales)
+        // 1. Primary Baseline: Basis Year (fallback to latest available year if viewing an earlier year)
         $basisRecords = $salesHistory->where('yr', $basisYear);
+        if ($basisRecords->isEmpty()) {
+            $latestAvailableYear = (int) $salesHistory->max('yr');
+            $basisRecords = $salesHistory->where('yr', $latestAvailableYear);
+        }
         $basisMonthsCount = $basisRecords->count();
         $basisTotalQty = (float) $basisRecords->sum('total_qty');
         $basisMonthlyAvg = $basisMonthsCount > 0 ? ($basisTotalQty / max(1, $basisMonthsCount)) : 0.0;
@@ -162,7 +167,12 @@ class ForecastService
             $baseDemand = ($basisMonthlyAvg * 0.50) + ($recentMomentum * 0.50);
         }
 
-        $predictedSales = $baseDemand * $yoyGrowthFactor * $clampedSeasonal;
+        $yearSteps = max(1, $requestedYear - $basisYear);
+        $compoundedGrowth = ($requestedYear > $basisYear)
+            ? pow($yoyGrowthFactor, min(3, $yearSteps))
+            : $yoyGrowthFactor;
+
+        $predictedSales = $baseDemand * $compoundedGrowth * $clampedSeasonal;
 
         return round(max(0.0, $predictedSales), 2);
     }
@@ -267,13 +277,13 @@ class ForecastService
      * Generate (or refresh) forecasts for all active products for the target month.
      * Returns the number of products updated.
      */
-    public static function generateAllProducts(string $targetMonth): int
+    public static function generateAllProducts(string $targetMonth, ?int $explicitBasisYear = null): int
     {
         $products = Product::where('status', 'active')->get();
         $count = 0;
 
         foreach ($products as $product) {
-            $predictedQty = self::predictProductDemand($product->id, $targetMonth);
+            $predictedQty = self::predictProductDemand($product->id, $targetMonth, $explicitBasisYear);
 
             Forecast::updateOrCreate(
                 ['product_id' => $product->id, 'forecast_month' => $targetMonth],
@@ -542,6 +552,172 @@ class ForecastService
             'timeline_labels' => $timelineLabels,
             'timeline_quantities' => $timelineQuantities,
             'timeline_revenues' => $timelineRevenues,
+        ];
+    }
+
+    /**
+     * Build 12-month (Jan–Dec) chart data for a selected forecast period (basisYear -> forecastYear),
+     * comparing basis year actual sales against forecast year demand (and actuals if already reached).
+     */
+    public static function getYearlyForecastChartData(int $forecastYear, array $analytics, ?int $productId = null, ?int $basisYear = null): array
+    {
+        $year = $forecastYear;
+        $effectiveBasisYear = $basisYear ?? ($forecastYear - 1);
+        $labels = $analytics['month_labels'] ?? ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+        // 1. Actual monthly sales for the forecast year (if already reached)
+        $actualQuantities = array_fill(0, 12, 0);
+        $actualRevenues = array_fill(0, 12, 0.0);
+        foreach (($analytics['yoy_series'] ?? []) as $series) {
+            if ((int) ($series['year'] ?? 0) === $year) {
+                $actualQuantities = array_map('intval', $series['quantities'] ?? array_fill(0, 12, 0));
+                $actualRevenues = array_map('floatval', $series['revenues'] ?? array_fill(0, 12, 0.0));
+                break;
+            }
+        }
+        $hasActualData = array_sum($actualQuantities) > 0;
+
+        // 2. Stored monthly forecasts for the forecast year (YYYY-01 .. YYYY-12)
+        $monthKeys = [];
+        for ($m = 1; $m <= 12; $m++) {
+            $monthKeys[$m] = sprintf('%04d-%02d', $year, $m);
+        }
+
+        $storedQuery = Forecast::whereIn('forecast_month', array_values($monthKeys));
+        if ($productId) {
+            $storedQuery->where('product_id', $productId);
+        }
+        $storedTotals = $storedQuery
+            ->select('forecast_month', DB::raw('SUM(predicted_sales) as total_predicted'))
+            ->groupBy('forecast_month')
+            ->pluck('total_predicted', 'forecast_month');
+
+        // Basis year series for line comparison & fallback projection
+        $yoySeriesByYear = collect($analytics['yoy_series'] ?? [])->keyBy('year');
+        $basisSeries = $yoySeriesByYear->get($effectiveBasisYear);
+        $basisQuantities = $basisSeries
+            ? array_map('intval', $basisSeries['quantities'] ?? array_fill(0, 12, 0))
+            : array_fill(0, 12, 0);
+        $hasBasisData = array_sum($basisQuantities) > 0;
+
+        $yoyScale = 1.0;
+        if ($hasBasisData && $yoySeriesByYear->has($effectiveBasisYear - 1)) {
+            $basisTotal = (float) ($basisSeries['total_qty'] ?? 0);
+            $prevTotal = (float) ($yoySeriesByYear->get($effectiveBasisYear - 1)['total_qty'] ?? 0);
+            if ($prevTotal > 0 && $basisTotal > 0) {
+                $rawGrowth = ($basisTotal - $prevTotal) / $prevTotal;
+                $yoyScale = 1.0 + max(-0.10, min(0.15, $rawGrowth));
+            }
+        }
+
+        $seasonalMonths = collect($analytics['seasonal_months'] ?? [])->keyBy('month_num');
+        $basisNonZero = array_values(array_filter($basisQuantities, fn ($v) => $v > 0));
+        $basisAvg = count($basisNonZero) > 0 ? (array_sum($basisNonZero) / count($basisNonZero)) : 0.0;
+
+        $forecastQuantities = [];
+        for ($m = 1; $m <= 12; $m++) {
+            $ym = $monthKeys[$m];
+            if ($storedTotals->has($ym) && (float) $storedTotals->get($ym) > 0) {
+                $forecastQuantities[] = round((float) $storedTotals->get($ym), 1);
+            } elseif ($hasBasisData) {
+                $basisMonthVal = (float) $basisQuantities[$m - 1];
+                $baseQty = $basisMonthVal > 0 ? $basisMonthVal : $basisAvg;
+                $sRow = $seasonalMonths->get($m);
+                $sIdx = ($sRow && (float) ($sRow['seasonal_index'] ?? 0) > 0)
+                    ? max(0.85, min(1.25, (float) $sRow['seasonal_index']))
+                    : 1.0;
+                $forecastQuantities[] = round(max(0.0, $baseQty * $yoyScale * $sIdx), 1);
+            } else {
+                $forecastQuantities[] = 0.0;
+            }
+        }
+
+        $hasForecastData = array_sum($forecastQuantities) > 0;
+
+        // 3. Basis year comparison series for Line Chart (e.g., 2025 Sales vs 2026 Forecast, 2026 Sales vs 2027 Forecast)
+        $comparisonYear = $effectiveBasisYear;
+        $comparisonQuantities = $basisQuantities;
+        $hasComparisonData = $hasBasisData;
+
+        // 4. Period-Scoped Seasonal Bar Series (High Season amber vs Normal indigo)
+        $barQuantities = $hasForecastData ? $forecastQuantities : $basisQuantities;
+        $nonZeroBars = array_values(array_filter($barQuantities, fn ($v) => (float) $v > 0));
+        $barAvg = count($nonZeroBars) > 0 ? round(array_sum($nonZeroBars) / count($nonZeroBars), 1) : 0.0;
+        $barHighFlags = array_map(
+            fn ($v) => $barAvg > 0 && (float) $v >= ($barAvg * 1.15),
+            $barQuantities
+        );
+
+        // 5. Period-Scoped Peak Month & Demand Trend (updates dynamically with selected period)
+        $fullMonthNames = [
+            'January', 'February', 'March', 'April', 'May', 'June',
+            'July', 'August', 'September', 'October', 'November', 'December',
+        ];
+        $peakMonthName = null;
+        $peakMonthQty = 0.0;
+        foreach ($barQuantities as $idx => $qtyVal) {
+            if ((float) $qtyVal > $peakMonthQty) {
+                $peakMonthQty = (float) $qtyVal;
+                $peakMonthName = $fullMonthNames[$idx] ?? null;
+            }
+        }
+
+        $trendPoints = [];
+        foreach ($basisQuantities as $idx => $qtyVal) {
+            if ((float) $qtyVal > 0) {
+                $trendPoints[] = ['x' => $idx + 1, 'y' => (float) $qtyVal];
+            }
+        }
+        if (count($trendPoints) < 2) {
+            $trendPoints = [];
+            foreach ($barQuantities as $idx => $qtyVal) {
+                if ((float) $qtyVal > 0) {
+                    $trendPoints[] = ['x' => $idx + 1, 'y' => (float) $qtyVal];
+                }
+            }
+        }
+
+        $periodTrendDirection = 'insufficient';
+        $ptCount = count($trendPoints);
+        if ($ptCount >= 2) {
+            $sumX = 0.0; $sumY = 0.0; $sumXY = 0.0; $sumX2 = 0.0;
+            foreach ($trendPoints as $pt) {
+                $sumX += $pt['x'];
+                $sumY += $pt['y'];
+                $sumXY += $pt['x'] * $pt['y'];
+                $sumX2 += $pt['x'] * $pt['x'];
+            }
+            $denom = ($ptCount * $sumX2) - ($sumX * $sumX);
+            $slope = $denom != 0.0 ? (($ptCount * $sumXY) - ($sumX * $sumY)) / $denom : 0.0;
+            if ($slope > 0.5) {
+                $periodTrendDirection = 'upward';
+            } elseif ($slope < -0.5) {
+                $periodTrendDirection = 'downward';
+            } else {
+                $periodTrendDirection = 'stable';
+            }
+        }
+
+        return [
+            'year' => $year,
+            'basis_year' => $effectiveBasisYear,
+            'period_label' => "{$effectiveBasisYear}–{$year}",
+            'labels' => $labels,
+            'actual_quantities' => $actualQuantities,
+            'actual_revenues' => $actualRevenues,
+            'has_actual_data' => $hasActualData,
+            'forecast_quantities' => $forecastQuantities,
+            'has_forecast_data' => $hasForecastData,
+            'comparison_year' => $comparisonYear,
+            'comparison_quantities' => $comparisonQuantities,
+            'has_comparison_data' => $hasComparisonData,
+            'bar_quantities' => $barQuantities,
+            'bar_avg' => $barAvg,
+            'bar_high_flags' => $barHighFlags,
+            'bar_source_label' => $hasForecastData ? 'Forecasted Demand' : "{$effectiveBasisYear} Sales",
+            'peak_month_name' => $peakMonthName,
+            'peak_month_qty' => round($peakMonthQty, 1),
+            'trend_direction' => $periodTrendDirection,
         ];
     }
 }

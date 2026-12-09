@@ -35,8 +35,9 @@ class SettingController extends Controller
         $validated = $request->validate([
             'name'  => ['required', 'string', 'max:255'],
             'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
-            'phone' => ['nullable', 'string', 'max:30', Rule::unique('users', 'phone')->ignore($user->id)],
+            'phone' => ['nullable', 'string', 'regex:/^09\d{9}$/', Rule::unique('users', 'phone')->ignore($user->id)],
         ], [
+            'phone.regex'  => 'Invalid number',
             'phone.unique' => 'This phone number is already registered. Please use a different phone number.',
         ]);
 

@@ -21,26 +21,204 @@ use Illuminate\Support\Str;
 class ReservationService
 {
     /**
-     * Create a new reservation.
+     * Normalize requested reservation items (supports multi-product `items` array and legacy single-product fields).
+     * Returns [$normalizedItems, $lockedProductsById, $totalQuantity, $totalAmount].
+     */
+    protected static function normalizeAndLockItems(array $data, bool $enforceMinQuantity = true): array
+    {
+        $rawItems = [];
+        if (!empty($data['items']) && is_array($data['items'])) {
+            foreach ($data['items'] as $row) {
+                if (!is_array($row) || empty($row['product_id'])) {
+                    continue;
+                }
+                $rawItems[] = [
+                    'product_id' => (int) $row['product_id'],
+                    'size' => isset($row['size']) ? trim((string) $row['size']) : '',
+                    'quantity' => (int) ($row['quantity'] ?? 0),
+                    'unit_price' => isset($row['unit_price']) && $row['unit_price'] !== '' && $row['unit_price'] !== null
+                        ? round((float) $row['unit_price'], 2)
+                        : null,
+                ];
+            }
+        } elseif (!empty($data['product_id'])) {
+            $rawItems[] = [
+                'product_id' => (int) $data['product_id'],
+                'size' => isset($data['size']) ? trim((string) $data['size']) : '',
+                'quantity' => (int) ($data['quantity'] ?? 0),
+                'unit_price' => isset($data['unit_price']) && $data['unit_price'] !== '' && $data['unit_price'] !== null
+                    ? round((float) $data['unit_price'], 2)
+                    : null,
+            ];
+        }
+
+        if (empty($rawItems)) {
+            throw new \Exception('Please add at least one product to the reservation.');
+        }
+
+        $productIds = array_values(array_unique(array_map(fn ($i) => $i['product_id'], $rawItems)));
+        sort($productIds);
+
+        $lockedProducts = Product::whereIn('id', $productIds)
+            ->orderBy('id', 'asc')
+            ->lockForUpdate()
+            ->get()
+            ->keyBy('id');
+
+        $normalized = [];
+        $totalQuantity = 0;
+        $totalAmount = 0.0;
+
+        foreach ($rawItems as $row) {
+            $product = $lockedProducts->get($row['product_id']);
+            if (!$product) {
+                throw new \Exception('One of the selected products was not found.');
+            }
+            $qty = (int) $row['quantity'];
+            if ($qty <= 0) {
+                throw new \Exception("Quantity for {$product->product_name} must be at least 1.");
+            }
+            $size = $row['size'] !== '' ? $row['size'] : ($product->size ?? 'Medium');
+            $unitPrice = $row['unit_price'] !== null
+                ? $row['unit_price']
+                : round((float) $product->getPriceForSize($size), 2);
+            $subtotal = round($qty * $unitPrice, 2);
+
+            $normalized[] = [
+                'product_id' => $product->id,
+                'product_name' => $product->product_name,
+                'size' => $size,
+                'quantity' => $qty,
+                'allocated_quantity' => 0,
+                'unit_price' => $unitPrice,
+                'subtotal' => $subtotal,
+            ];
+
+            $totalQuantity += $qty;
+            $totalAmount = round($totalAmount + $subtotal, 2);
+        }
+
+        if ($enforceMinQuantity && $totalQuantity < Reservation::MIN_QUANTITY) {
+            throw new \Exception('Minimum reservation is 15 pieces of products.');
+        }
+
+        return [$normalized, $lockedProducts, $totalQuantity, $totalAmount];
+    }
+
+    /**
+     * Compute stock availability summary across requested items:
+     * returns ['exceeds_stock' => bool, 'shortage_quantity' => int, 'available_stock' => int].
+     */
+    public static function evaluateItemsStockShortage(array $items, $productsById): array
+    {
+        $totals = self::aggregateQuantitiesByProduct($items);
+        $shortageQty = 0;
+        $totalAvailable = 0;
+
+        foreach ($totals as $productId => $requestedQty) {
+            $product = $productsById->get((int) $productId);
+            $availableStock = $product ? InventoryService::getAvailableStock($product) : 0;
+            $totalAvailable += $availableStock;
+            if ($requestedQty > $availableStock) {
+                $shortageQty += ($requestedQty - $availableStock);
+            }
+        }
+
+        return [
+            'exceeds_stock' => $shortageQty > 0,
+            'shortage_quantity' => $shortageQty,
+            'available_stock' => $totalAvailable,
+        ];
+    }
+
+    /**
+     * Determine whether any requested line item exceeds its current available stock.
+     */
+    public static function itemsExceedAvailableStock(array $items, $productsById): bool
+    {
+        return self::evaluateItemsStockShortage($items, $productsById)['exceeds_stock'];
+    }
+
+    /**
+     * Aggregate total requested quantity per product_id across line items.
+     */
+    protected static function aggregateQuantitiesByProduct(array $items): array
+    {
+        $totals = [];
+        foreach ($items as $item) {
+            $pid = (int) $item['product_id'];
+            $totals[$pid] = ($totals[$pid] ?? 0) + (int) $item['quantity'];
+        }
+
+        return $totals;
+    }
+
+    /**
+     * Lock all products referenced in a reservation's line items in deterministic ID order.
+     */
+    protected static function lockReservationProducts(Reservation $reservation)
+    {
+        $productIds = array_values(array_unique(array_map(
+            fn ($item) => (int) $item['product_id'],
+            $reservation->lineItems()
+        )));
+        sort($productIds);
+
+        return Product::whereIn('id', $productIds)
+            ->orderBy('id', 'asc')
+            ->lockForUpdate()
+            ->get()
+            ->keyBy('id');
+    }
+
+    /**
+     * Create a new reservation (supports single or multiple products).
+     * - Validates schedule date (no past dates) & store hours (8:00 AM - 5:00 PM Asia/Manila).
+     * - Enforces minimum 50% downpayment upon reservation.
      * - Pending: does NOT allocate stock.
      * - Confirmed / Ready for Pickup: validates Available Stock + batch expiry >= pickup date and allocates Reserved Stock under lockForUpdate().
      */
     public static function create(array $data, ?int $adminId = null, ?string $ipAddress = null): Reservation
     {
         return DB::transaction(function () use ($data, $adminId, $ipAddress) {
-            $product = Product::where('id', (int) $data['product_id'])
-                ->lockForUpdate()
-                ->firstOrFail();
+            $enforceMinQuantity = array_key_exists('enforce_min_quantity', $data)
+                ? (bool) $data['enforce_min_quantity']
+                : ($adminId !== null);
+            [$normalizedItems, $lockedProducts, $totalQuantity, $productSubtotal] = self::normalizeAndLockItems($data, $enforceMinQuantity);
 
-            $size = !empty($data['size']) ? trim((string) $data['size']) : ($product->size ?? 'Medium');
-            $quantity = (int) $data['quantity'];
-            if ($quantity < Reservation::MIN_QUANTITY) {
-                throw new \Exception('Minimum reservation is 15 pieces of products.');
+            $reservationDate = Carbon::parse($data['reservation_date'] ?? Carbon::now(Reservation::STORE_TIMEZONE)->toDateString())->toDateString();
+            $pickupDate = Carbon::parse($data['pickup_date'])->toDateString();
+            $pickupTime = isset($data['pickup_time']) && trim((string) $data['pickup_time']) !== ''
+                ? substr(trim((string) $data['pickup_time']), 0, 5)
+                : null;
+
+            $stockEval = self::evaluateItemsStockShortage($normalizedItems, $lockedProducts);
+            $scheduleError = Reservation::validateSchedule(
+                $pickupDate,
+                $pickupTime,
+                null,
+                $totalQuantity,
+                $stockEval['exceeds_stock'],
+                $stockEval['shortage_quantity'],
+                $stockEval['available_stock']
+            );
+            if ($scheduleError !== null) {
+                throw new \Exception($scheduleError);
             }
-            $unitPrice = isset($data['unit_price']) && $data['unit_price'] !== ''
-                ? round((float) $data['unit_price'], 2)
-                : round((float) $product->getPriceForSize($size), 2);
-            $totalAmount = round($quantity * $unitPrice, 2);
+
+            $fulfillmentType = in_array($data['fulfillment_type'] ?? '', [Reservation::FULFILLMENT_PICKUP, Reservation::FULFILLMENT_DELIVERY], true)
+                ? $data['fulfillment_type']
+                : Reservation::FULFILLMENT_PICKUP;
+
+            if ($fulfillmentType === Reservation::FULFILLMENT_DELIVERY && !Reservation::meetsDeliveryMinimum($productSubtotal)) {
+                throw new \Exception('Delivery is only available for reservations worth ₱300.00 and above. Please choose Pick-up or add more items.');
+            }
+
+            $deliveryAddress = $fulfillmentType === Reservation::FULFILLMENT_DELIVERY && !empty($data['delivery_address'])
+                ? trim((string) $data['delivery_address'])
+                : null;
+            $deliveryFee = Reservation::calculateDeliveryFee($productSubtotal, $fulfillmentType);
+            $totalAmount = round($productSubtotal + $deliveryFee, 2);
 
             [$downPayment, $remainingBalance, $paymentStatus] = self::resolvePaymentFields(
                 $totalAmount,
@@ -53,20 +231,14 @@ class ReservationService
                 $status = Reservation::STATUS_PENDING;
             }
 
-            $reservationDate = Carbon::parse($data['reservation_date'] ?? now()->toDateString())->toDateString();
-            $pickupDate = Carbon::parse($data['pickup_date'])->toDateString();
-
-            // Strict Guardrail: Always block expired products and batches expiring before pickup date
-            // (even for Pending reservations) before saving.
-            self::validateReservableEligibility($product, $quantity, $pickupDate);
-
+            // Allow saving reservations even when some or all products are low/out of stock (never reject for insufficient stock).
+            // When Confirmed / Ready for Pickup, allocate up to currently available valid stock and flag any shortfall for restocking.
             $allocatedQty = 0;
             $confirmedAt = null;
             $readyAt = null;
 
             if (in_array($status, Reservation::ALLOCATED_STATUSES, true)) {
-                self::validateAndAllocateStock($product, $quantity, $pickupDate);
-                $allocatedQty = $quantity;
+                $allocatedQty = self::allocateAvailableForItems($normalizedItems, $lockedProducts, $pickupDate);
                 $confirmedAt = now();
                 if ($status === Reservation::STATUS_READY) {
                     $readyAt = now();
@@ -81,34 +253,116 @@ class ReservationService
                 $reservationCode = Reservation::generateReservationCode();
             }
 
+            $primaryItem = $normalizedItems[0];
+            $metaItems = count($normalizedItems) > 1 ? $normalizedItems : [];
+
+            $paymentPreference = in_array($data['payment_preference'] ?? '', [Reservation::PAYMENT_PREF_PARTIAL, Reservation::PAYMENT_PREF_FULL], true)
+                ? $data['payment_preference']
+                : ($paymentStatus === Reservation::PAYMENT_PAID ? Reservation::PAYMENT_PREF_FULL : Reservation::PAYMENT_PREF_PARTIAL);
+
+            $downpaymentMeta = null;
+            if (!empty($data['downpayment_method']) || !empty($data['payment_preference'])) {
+                $dpMethod = !empty($data['downpayment_method']) ? trim((string) $data['downpayment_method']) : null;
+                $dpProofPath = !empty($data['downpayment_proof_path']) ? trim((string) $data['downpayment_proof_path']) : null;
+                $dpRef = !empty($data['downpayment_reference']) ? trim((string) $data['downpayment_reference']) : null;
+                $dpStatus = $data['downpayment_status'] ?? (
+                    $adminId !== null && $status !== Reservation::STATUS_PENDING
+                        ? Reservation::DP_PROOF_APPROVED
+                        : ($dpProofPath
+                            ? Reservation::DP_PROOF_PENDING
+                            : ($dpMethod === Reservation::DP_METHOD_COD
+                                ? Reservation::DP_PROOF_COD
+                                : ($dpMethod === Reservation::DP_METHOD_CASH
+                                    ? Reservation::DP_PROOF_PAY_AT_STORE
+                                    : Reservation::DP_PROOF_PENDING)))
+                );
+
+                $downpaymentMeta = array_filter([
+                    'method' => $dpMethod,
+                    'preference' => $paymentPreference,
+                    'proof_path' => $dpProofPath,
+                    'reference_no' => $dpRef,
+                    'status' => $dpStatus,
+                    'verified_at' => $dpStatus === Reservation::DP_PROOF_APPROVED ? now()->toDateTimeString() : null,
+                    'verified_by' => $dpStatus === Reservation::DP_PROOF_APPROVED ? $adminId : null,
+                ], fn ($v) => $v !== null && $v !== '');
+            }
+
+            $encodedNotes = Reservation::encodeNotesWithMeta(
+                isset($data['notes']) ? (string) $data['notes'] : null,
+                $pickupTime,
+                $metaItems,
+                $downpaymentMeta
+            );
+
             $reservation = Reservation::create([
                 'reservation_code' => $reservationCode,
                 'customer_id' => !empty($data['customer_id']) ? (int) $data['customer_id'] : null,
                 'customer_name' => trim((string) $data['customer_name']),
                 'contact_number' => trim((string) $data['contact_number']),
-                'product_id' => $product->id,
-                'size' => $size,
-                'quantity' => $quantity,
+                'product_id' => $primaryItem['product_id'],
+                'size' => $primaryItem['size'],
+                'quantity' => $totalQuantity,
                 'allocated_quantity' => $allocatedQty,
-                'unit_price' => $unitPrice,
+                'unit_price' => $primaryItem['unit_price'],
+                'delivery_fee' => $deliveryFee,
                 'total_amount' => $totalAmount,
                 'down_payment' => $downPayment,
                 'remaining_balance' => $remainingBalance,
                 'payment_status' => $paymentStatus,
                 'status' => $status,
+                'fulfillment_type' => $fulfillmentType,
+                'delivery_address' => $deliveryAddress,
                 'reservation_date' => $reservationDate,
                 'pickup_date' => $pickupDate,
-                'notes' => isset($data['notes']) ? trim((string) $data['notes']) : null,
+                'notes' => $encodedNotes,
                 'created_by' => $adminId,
                 'confirmed_at' => $confirmedAt,
                 'ready_at' => $readyAt,
             ]);
 
+            $itemsDesc = collect($normalizedItems)
+                ->map(fn ($i) => "{$i['quantity']}x {$i['product_name']} ({$i['size']})")
+                ->implode(', ');
+            $formattedTime = $reservation->formatted_pickup_time;
+            $scheduleSummary = Carbon::parse($pickupDate)->format('M d, Y') . ($formattedTime ? " · {$formattedTime}" : '');
+            $restockItems = $reservation->restockItems();
+            $restockNote = '';
+            if (!empty($restockItems)) {
+                $shortageDesc = collect($restockItems)
+                    ->map(fn ($r) => "{$r['product_name']} ({$r['label']}, need +{$r['shortage_qty']} pcs)")
+                    ->implode(', ');
+                $restockNote = " Restock needed before " . Carbon::parse($pickupDate)->format('M d, Y') . ": {$shortageDesc}.";
+            }
+
+            $paymentMethodSummary = $reservation->downpayment_method
+                ? " Method: {$reservation->downpayment_method} ({$reservation->payment_preference_label}" . ($reservation->downpayment_proof_path ? ', Proof Uploaded' : '') . ').'
+                : " Preference: {$reservation->payment_preference_label}.";
+
+            // Automatically notify all admins when a customer submits a reservation, when pending, or when restocking is required
+            if ($adminId === null || $status === Reservation::STATUS_PENDING || !empty($restockItems)) {
+                $notifTitle = ($adminId === null || $status === Reservation::STATUS_PENDING)
+                    ? (!empty($restockItems) ? 'New Reservation Submitted (Restock Needed)' : 'New Reservation Submitted')
+                    : "Reservation Restock Needed — {$reservation->reservation_code}";
+
+                $admins = User::where('role', 'admin')->get();
+                foreach ($admins as $admin) {
+                    AppNotification::create([
+                        'user_id' => $admin->id,
+                        'title' => $notifTitle,
+                        'message' => "{$reservation->customer_name} submitted reservation {$reservation->reservation_code} ({$itemsDesc}) for {$scheduleSummary}. Total: ₱" . number_format($totalAmount, 2) . " | Downpayment (50%): ₱" . number_format($downPayment, 2) . " | Remaining Balance: ₱" . number_format($remainingBalance, 2) . ".{$paymentMethodSummary}{$restockNote}",
+                        'link' => route('admin.reservations.show', $reservation->id),
+                        'is_read' => false,
+                    ]);
+                }
+            }
+
             if ($adminId) {
+                $timeDesc = $pickupTime ? " {$pickupTime}" : '';
                 AuditLog::create([
                     'user_id' => $adminId,
                     'action' => 'RESERVATION_CREATED',
-                    'details' => "Created reservation {$reservation->reservation_code} for {$reservation->customer_name}: {$quantity}x {$product->product_name} ({$size}), Pickup: {$pickupDate}, Status: {$status}, Total: ₱" . number_format($totalAmount, 2) . ", Down Payment: ₱" . number_format($downPayment, 2),
+                    'details' => "Created reservation {$reservation->reservation_code} for {$reservation->customer_name}: {$itemsDesc}, Schedule: {$pickupDate}{$timeDesc}, Status: {$status}, Total: ₱" . number_format($totalAmount, 2) . ", Down Payment: ₱" . number_format($downPayment, 2),
                     'ip_address' => $ipAddress,
                 ]);
             }
@@ -119,7 +373,7 @@ class ReservationService
 
     /**
      * Edit an active (non-Completed, non-Cancelled) reservation.
-     * Safely adjusts Reserved Stock under row locks if product, quantity, pickup date, or status changes.
+     * Safely adjusts Reserved Stock under row locks across all items without duplicate allocation.
      */
     public static function update(Reservation $reservation, array $data, ?int $adminId = null, ?string $ipAddress = null): Reservation
     {
@@ -132,49 +386,98 @@ class ReservationService
                 throw new \Exception("Reservation {$lockedReservation->reservation_code} is already {$lockedReservation->status} and cannot be edited.");
             }
 
-            $oldProductId = (int) $lockedReservation->product_id;
-            $newProductId = (int) ($data['product_id'] ?? $oldProductId);
+            $oldItems = $lockedReservation->lineItems();
+            $targetStatus = $data['status'] ?? $lockedReservation->status;
+            $isCancelling = $targetStatus === Reservation::STATUS_CANCELLED;
 
-            // Lock products in deterministic ID order to prevent deadlocks
-            $productIds = array_values(array_unique([$oldProductId, $newProductId]));
-            sort($productIds);
-            $lockedProducts = Product::whereIn('id', $productIds)
+            // Gather all old + new product IDs and lock them in deterministic ascending order
+            $rawNewProductIds = [];
+            if (!empty($data['items']) && is_array($data['items'])) {
+                foreach ($data['items'] as $row) {
+                    if (!empty($row['product_id'])) {
+                        $rawNewProductIds[] = (int) $row['product_id'];
+                    }
+                }
+            } else {
+                $rawNewProductIds[] = (int) ($data['product_id'] ?? $lockedReservation->product_id);
+            }
+
+            $allProductIds = array_values(array_unique(array_merge(
+                array_map(fn ($i) => (int) $i['product_id'], $oldItems),
+                $rawNewProductIds
+            )));
+            sort($allProductIds);
+
+            $lockedProducts = Product::whereIn('id', $allProductIds)
                 ->orderBy('id', 'asc')
                 ->lockForUpdate()
                 ->get()
                 ->keyBy('id');
 
-            $oldProduct = $lockedProducts->get($oldProductId);
-            $newProduct = $lockedProducts->get($newProductId);
-
-            if (!$newProduct) {
-                throw new \Exception('Selected product was not found.');
-            }
-
-            // Temporarily release existing allocation from old product before re-validating
+            // Temporarily release existing allocations across all previously allocated items
             $releasedQty = 0;
-            if ($oldProduct && $lockedReservation->allocated_quantity > 0) {
-                $releasedQty = (int) $lockedReservation->allocated_quantity;
-                $oldProduct->reserved_stock = max(0, (int) $oldProduct->reserved_stock - $releasedQty);
-                $oldProduct->save();
+            if ((int) $lockedReservation->allocated_quantity > 0) {
+                foreach ($oldItems as $oldItem) {
+                    $itemAllocated = (int) ($oldItem['allocated_quantity'] ?? 0);
+                    if ($itemAllocated > 0) {
+                        $oldProd = $lockedProducts->get((int) $oldItem['product_id']);
+                        if ($oldProd) {
+                            $oldProd->reserved_stock = max(0, (int) $oldProd->reserved_stock - $itemAllocated);
+                            $oldProd->save();
+                        }
+                        $releasedQty += $itemAllocated;
+                    }
+                }
                 $lockedReservation->allocated_quantity = 0;
             }
 
-            $size = !empty($data['size']) ? trim((string) $data['size']) : ($lockedReservation->size ?? $newProduct->size ?? 'Medium');
-            $quantity = (int) ($data['quantity'] ?? $lockedReservation->quantity);
-            $targetStatus = $data['status'] ?? $lockedReservation->status;
-            if ($targetStatus !== Reservation::STATUS_CANCELLED && $quantity < Reservation::MIN_QUANTITY) {
-                throw new \Exception('Minimum reservation is 15 pieces of products.');
+            // Prepare normalized items (fallback to existing items when neither items nor product_id provided)
+            $itemData = $data;
+            if (empty($itemData['items']) && empty($itemData['product_id'])) {
+                $itemData['items'] = $oldItems;
             }
-            $unitPrice = isset($data['unit_price']) && $data['unit_price'] !== ''
-                ? round((float) $data['unit_price'], 2)
-                : round((float) $newProduct->getPriceForSize($size), 2);
-            $totalAmount = round($quantity * $unitPrice, 2);
+            $enforceMinQuantity = !$isCancelling && (array_key_exists('enforce_min_quantity', $data)
+                ? (bool) $data['enforce_min_quantity']
+                : ($adminId !== null));
+            [$normalizedItems, $newProductsMap, $totalQuantity, $productSubtotal] = self::normalizeAndLockItems($itemData, $enforceMinQuantity);
+            foreach ($newProductsMap as $pid => $prod) {
+                $lockedProducts->put($pid, $prod);
+            }
+
+            $effectiveFulfillmentType = (array_key_exists('fulfillment_type', $data) && in_array($data['fulfillment_type'], [Reservation::FULFILLMENT_PICKUP, Reservation::FULFILLMENT_DELIVERY], true))
+                ? $data['fulfillment_type']
+                : ($lockedReservation->fulfillment_type ?? Reservation::FULFILLMENT_PICKUP);
+
+            if (!$isCancelling && $effectiveFulfillmentType === Reservation::FULFILLMENT_DELIVERY && !Reservation::meetsDeliveryMinimum($productSubtotal)) {
+                throw new \Exception('Delivery is only available for reservations worth ₱300.00 and above. Please choose Pick-up or add more items.');
+            }
+
+            $deliveryFee = Reservation::calculateDeliveryFee($productSubtotal, $effectiveFulfillmentType);
+            $totalAmount = round($productSubtotal + $deliveryFee, 2);
 
             $reservationDate = Carbon::parse($data['reservation_date'] ?? $lockedReservation->reservation_date->toDateString())->toDateString();
             $pickupDate = Carbon::parse($data['pickup_date'] ?? $lockedReservation->pickup_date->toDateString())->toDateString();
+            $pickupTime = array_key_exists('pickup_time', $data)
+                ? (trim((string) $data['pickup_time']) !== '' ? substr(trim((string) $data['pickup_time']), 0, 5) : null)
+                : $lockedReservation->pickup_time;
 
-            if ($targetStatus === Reservation::STATUS_CANCELLED) {
+            if (!$isCancelling && $targetStatus !== Reservation::STATUS_COMPLETED) {
+                $stockEval = self::evaluateItemsStockShortage($normalizedItems, $lockedProducts);
+                $scheduleError = Reservation::validateSchedule(
+                    $pickupDate,
+                    $pickupTime,
+                    null,
+                    $totalQuantity,
+                    $stockEval['exceeds_stock'],
+                    $stockEval['shortage_quantity'],
+                    $stockEval['available_stock']
+                );
+                if ($scheduleError !== null) {
+                    throw new \Exception($scheduleError);
+                }
+            }
+
+            if ($isCancelling) {
                 $downPayment = round(max(0, (float) ($data['down_payment'] ?? $lockedReservation->down_payment)), 2);
                 $remainingBalance = round(max(0, $totalAmount - $downPayment), 2);
                 $paymentStatus = Reservation::computePaymentStatus($totalAmount, $downPayment);
@@ -186,62 +489,139 @@ class ReservationService
                 );
             }
 
-            // Update core attributes first
+            $primaryItem = $normalizedItems[0];
+            $plainNotes = array_key_exists('notes', $data)
+                ? (isset($data['notes']) ? (string) $data['notes'] : null)
+                : $lockedReservation->display_notes;
+
             $lockedReservation->customer_id = array_key_exists('customer_id', $data)
                 ? (!empty($data['customer_id']) ? (int) $data['customer_id'] : null)
                 : $lockedReservation->customer_id;
             $lockedReservation->customer_name = trim((string) ($data['customer_name'] ?? $lockedReservation->customer_name));
             $lockedReservation->contact_number = trim((string) ($data['contact_number'] ?? $lockedReservation->contact_number));
-            $lockedReservation->product_id = $newProduct->id;
-            $lockedReservation->size = $size;
-            $lockedReservation->quantity = $quantity;
-            $lockedReservation->unit_price = $unitPrice;
+            $lockedReservation->product_id = $primaryItem['product_id'];
+            $lockedReservation->size = $primaryItem['size'];
+            $lockedReservation->quantity = $totalQuantity;
+            $lockedReservation->unit_price = $primaryItem['unit_price'];
+            $lockedReservation->delivery_fee = $deliveryFee;
             $lockedReservation->total_amount = $totalAmount;
             $lockedReservation->down_payment = $downPayment;
             $lockedReservation->remaining_balance = $remainingBalance;
             $lockedReservation->payment_status = $paymentStatus;
             $lockedReservation->reservation_date = $reservationDate;
             $lockedReservation->pickup_date = $pickupDate;
-            $lockedReservation->notes = array_key_exists('notes', $data)
-                ? (isset($data['notes']) ? trim((string) $data['notes']) : null)
-                : $lockedReservation->notes;
+            if (array_key_exists('fulfillment_type', $data) && in_array($data['fulfillment_type'], [Reservation::FULFILLMENT_PICKUP, Reservation::FULFILLMENT_DELIVERY], true)) {
+                $lockedReservation->fulfillment_type = $data['fulfillment_type'];
+                $lockedReservation->delivery_address = $data['fulfillment_type'] === Reservation::FULFILLMENT_DELIVERY && !empty($data['delivery_address'])
+                    ? trim((string) $data['delivery_address'])
+                    : null;
+            } elseif (array_key_exists('delivery_address', $data)) {
+                $lockedReservation->delivery_address = !empty($data['delivery_address']) ? trim((string) $data['delivery_address']) : null;
+            }
+
+            $qtyByProduct = self::aggregateQuantitiesByProduct($normalizedItems);
+            $primaryProduct = $lockedProducts->get($primaryItem['product_id']);
+
+            $existingDownpaymentMeta = $lockedReservation->downpaymentMeta();
+            if (!empty($data['payment_preference']) && in_array($data['payment_preference'], [Reservation::PAYMENT_PREF_PARTIAL, Reservation::PAYMENT_PREF_FULL], true)) {
+                $existingDownpaymentMeta['preference'] = $data['payment_preference'];
+            }
+            if (!empty($data['downpayment_method'])) {
+                $dpMethod = trim((string) $data['downpayment_method']);
+                $existingDownpaymentMeta['method'] = $dpMethod;
+                if (!empty($data['downpayment_proof_path'])) {
+                    $existingDownpaymentMeta['proof_path'] = trim((string) $data['downpayment_proof_path']);
+                }
+                if (array_key_exists('downpayment_reference', $data)) {
+                    $refVal = trim((string) ($data['downpayment_reference'] ?? ''));
+                    if ($refVal !== '') {
+                        $existingDownpaymentMeta['reference_no'] = $refVal;
+                    } else {
+                        unset($existingDownpaymentMeta['reference_no']);
+                    }
+                }
+                if ($targetStatus === Reservation::STATUS_PENDING) {
+                    $existingDownpaymentMeta['status'] = !empty($existingDownpaymentMeta['proof_path'])
+                        ? Reservation::DP_PROOF_PENDING
+                        : ($dpMethod === Reservation::DP_METHOD_COD
+                            ? Reservation::DP_PROOF_COD
+                            : ($dpMethod === Reservation::DP_METHOD_CASH
+                                ? Reservation::DP_PROOF_PAY_AT_STORE
+                                : Reservation::DP_PROOF_PENDING));
+                    unset($existingDownpaymentMeta['rejection_reason']);
+                }
+            }
 
             if ($targetStatus === Reservation::STATUS_PENDING) {
-                // Still block expired products and batches expiring before pickup date on Pending edits
-                self::validateReservableEligibility($newProduct, $quantity, $pickupDate, $lockedReservation->id);
+                // Allow saving even if some products are low/out of stock (flagged for restocking in Admin Dashboard)
                 $lockedReservation->status = Reservation::STATUS_PENDING;
                 $lockedReservation->allocated_quantity = 0;
+                $lockedReservation->notes = Reservation::encodeNotesWithMeta(
+                    $plainNotes,
+                    $pickupTime,
+                    count($normalizedItems) > 1 ? $normalizedItems : [],
+                    $existingDownpaymentMeta
+                );
                 $lockedReservation->save();
             } elseif (in_array($targetStatus, Reservation::ALLOCATED_STATUSES, true)) {
-                // Re-validate and allocate once (prevents duplicate allocation)
-                self::validateAndAllocateStock($newProduct, $quantity, $pickupDate, $lockedReservation->id);
+                // Allocate up to currently available stock without rejecting low/out-of-stock products
+                $allocatedTotal = self::allocateAvailableForItems($normalizedItems, $lockedProducts, $pickupDate, $lockedReservation->id);
                 $lockedReservation->status = $targetStatus;
-                $lockedReservation->allocated_quantity = $quantity;
+                $lockedReservation->allocated_quantity = $allocatedTotal;
                 if (!$lockedReservation->confirmed_at) {
                     $lockedReservation->confirmed_at = now();
                 }
                 if ($targetStatus === Reservation::STATUS_READY && !$lockedReservation->ready_at) {
                     $lockedReservation->ready_at = now();
                 }
+                if (!empty($existingDownpaymentMeta)) {
+                    $existingDownpaymentMeta['status'] = Reservation::DP_PROOF_APPROVED;
+                    $existingDownpaymentMeta['verified_at'] = $existingDownpaymentMeta['verified_at'] ?? now()->toDateTimeString();
+                    $existingDownpaymentMeta['verified_by'] = $existingDownpaymentMeta['verified_by'] ?? $adminId;
+                    unset($existingDownpaymentMeta['rejection_reason']);
+                }
+                $lockedReservation->notes = Reservation::encodeNotesWithMeta(
+                    $plainNotes,
+                    $pickupTime,
+                    count($normalizedItems) > 1 ? $normalizedItems : [],
+                    $existingDownpaymentMeta
+                );
                 $lockedReservation->save();
             } elseif ($targetStatus === Reservation::STATUS_COMPLETED) {
-                // Validate stock & complete directly in the same transaction
-                self::validateAndAllocateStock($newProduct, $quantity, $pickupDate, $lockedReservation->id);
+                foreach ($qtyByProduct as $pid => $reqQty) {
+                    self::validateAndAllocateStock($lockedProducts->get($pid), $reqQty, $pickupDate, $lockedReservation->id);
+                }
+                foreach ($normalizedItems as &$item) {
+                    $item['allocated_quantity'] = (int) $item['quantity'];
+                }
+                unset($item);
                 $lockedReservation->status = Reservation::STATUS_CONFIRMED;
-                $lockedReservation->allocated_quantity = $quantity;
+                $lockedReservation->allocated_quantity = $totalQuantity;
                 if (!$lockedReservation->confirmed_at) {
                     $lockedReservation->confirmed_at = now();
                 }
+                $lockedReservation->notes = Reservation::encodeNotesWithMeta(
+                    $plainNotes,
+                    $pickupTime,
+                    count($normalizedItems) > 1 ? $normalizedItems : [],
+                    $existingDownpaymentMeta
+                );
                 $lockedReservation->save();
 
                 return self::completeLockedReservation(
                     $lockedReservation,
-                    $newProduct,
+                    $lockedProducts,
                     $adminId,
                     $ipAddress,
                     $data['payment_method'] ?? 'cash'
                 );
-            } elseif ($targetStatus === Reservation::STATUS_CANCELLED) {
+            } elseif ($isCancelling) {
+                $lockedReservation->notes = Reservation::encodeNotesWithMeta(
+                    $plainNotes,
+                    $pickupTime,
+                    count($normalizedItems) > 1 ? $normalizedItems : [],
+                    $existingDownpaymentMeta
+                );
                 $cleanReason = !empty($data['cancellation_reason'])
                     ? trim((string) $data['cancellation_reason'])
                     : 'Cancelled by administrator.';
@@ -254,7 +634,7 @@ class ReservationService
                     $adminId,
                     $ipAddress,
                     $releasedQty,
-                    $oldProduct ?? $newProduct
+                    $primaryProduct
                 );
 
                 return $lockedReservation->fresh(['product', 'customer', 'order', 'refundConfirmer']);
@@ -263,10 +643,13 @@ class ReservationService
             }
 
             if ($adminId) {
+                $itemsDesc = collect($normalizedItems)
+                    ->map(fn ($i) => "{$i['quantity']}x {$i['product_name']}")
+                    ->implode(', ');
                 AuditLog::create([
                     'user_id' => $adminId,
                     'action' => 'RESERVATION_UPDATED',
-                    'details' => "Updated reservation {$lockedReservation->reservation_code} ({$lockedReservation->customer_name}): {$quantity}x {$newProduct->product_name}, Pickup: {$pickupDate}, Status: {$lockedReservation->status}, Balance: ₱" . number_format($remainingBalance, 2),
+                    'details' => "Updated reservation {$lockedReservation->reservation_code} ({$lockedReservation->customer_name}): {$itemsDesc}, Pickup: {$pickupDate}, Status: {$lockedReservation->status}, Balance: ₱" . number_format($remainingBalance, 2),
                     'ip_address' => $ipAddress,
                 ]);
             }
@@ -276,7 +659,7 @@ class ReservationService
     }
 
     /**
-     * Confirm a Pending reservation -> allocates Reserved Stock (does NOT deduct Physical Stock).
+     * Confirm a Pending reservation -> allocates Reserved Stock across all reserved items (does NOT deduct Physical Stock).
      */
     public static function confirm(Reservation $reservation, ?int $adminId = null, ?string $ipAddress = null): Reservation
     {
@@ -286,7 +669,6 @@ class ReservationService
                 ->firstOrFail();
 
             if ($lockedReservation->status === Reservation::STATUS_CONFIRMED) {
-                // Prevent duplicate allocation if already confirmed
                 return $lockedReservation->fresh(['product', 'customer', 'order']);
             }
 
@@ -294,30 +676,201 @@ class ReservationService
                 throw new \Exception("Only Pending reservations can be confirmed. Current status: {$lockedReservation->status}.");
             }
 
-            $product = Product::where('id', $lockedReservation->product_id)
-                ->lockForUpdate()
-                ->firstOrFail();
+            $lockedProducts = self::lockReservationProducts($lockedReservation);
+            $items = $lockedReservation->lineItems();
+            $dpMeta = $lockedReservation->downpaymentMeta();
 
             if ($lockedReservation->allocated_quantity === 0) {
-                self::validateAndAllocateStock(
-                    $product,
-                    (int) $lockedReservation->quantity,
+                $allocatedTotal = self::allocateAvailableForItems(
+                    $items,
+                    $lockedProducts,
                     $lockedReservation->pickup_date->toDateString(),
                     $lockedReservation->id
                 );
-                $lockedReservation->allocated_quantity = (int) $lockedReservation->quantity;
+                $lockedReservation->allocated_quantity = $allocatedTotal;
+            }
+
+            if (!empty($dpMeta)) {
+                $isCodNoProof = ($dpMeta['method'] ?? null) === Reservation::DP_METHOD_COD && empty($dpMeta['proof_path']);
+                $dpMeta['status'] = $isCodNoProof ? Reservation::DP_PROOF_COD : Reservation::DP_PROOF_APPROVED;
+                $dpMeta['verified_at'] = now()->toDateTimeString();
+                $dpMeta['verified_by'] = $adminId;
+                unset($dpMeta['rejection_reason']);
+            }
+
+            if (count($items) > 1 || !empty($dpMeta)) {
+                $lockedReservation->notes = Reservation::encodeNotesWithMeta(
+                    $lockedReservation->display_notes,
+                    $lockedReservation->pickup_time,
+                    count($items) > 1 ? $items : [],
+                    $dpMeta
+                );
             }
 
             $lockedReservation->status = Reservation::STATUS_CONFIRMED;
             $lockedReservation->confirmed_at = now();
             $lockedReservation->save();
 
+            // Mark matching unread admin reservation notifications as read upon confirmation
+            $adminIds = User::where('role', 'admin')->pluck('id');
+            if ($adminIds->isNotEmpty()) {
+                AppNotification::whereIn('user_id', $adminIds)
+                    ->where('is_read', false)
+                    ->where('message', 'like', '%' . $lockedReservation->reservation_code . '%')
+                    ->update(['is_read' => true]);
+            }
+
+            // Notify customer if linked to a customer account (customer-facing status is "Preparing")
+            if ($lockedReservation->customer_id) {
+                $schedLabel = $lockedReservation->pickup_date->format('M d, Y')
+                    . ($lockedReservation->formatted_pickup_time ? ' · ' . $lockedReservation->formatted_pickup_time : '');
+                AppNotification::create([
+                    'user_id' => $lockedReservation->customer_id,
+                    'title' => "Reservation Preparing ({$lockedReservation->reservation_code})",
+                    'message' => "Your reservation {$lockedReservation->reservation_code} is now Preparing. Schedule: {$schedLabel}. Remaining 50% balance of ₱" . number_format((float) $lockedReservation->remaining_balance, 2) . ' is payable upon completion.',
+                    'link' => route('customer.reservations.receipt', $lockedReservation->id),
+                    'is_read' => false,
+                ]);
+            }
+
             if ($adminId) {
+                $itemsDesc = collect($items)->map(fn ($i) => "{$i['quantity']}x {$i['product_name']}")->implode(', ');
                 AuditLog::create([
                     'user_id' => $adminId,
                     'action' => 'RESERVATION_CONFIRMED',
-                    'details' => "Confirmed reservation {$lockedReservation->reservation_code}: allocated {$lockedReservation->allocated_quantity}x {$product->product_name} to Reserved Stock (Physical: {$product->stock}, Reserved: {$product->reserved_stock}, Available: {$product->available_stock}).",
+                    'details' => "Confirmed reservation {$lockedReservation->reservation_code}: verified 50% downpayment and allocated {$itemsDesc} to Reserved Stock.",
                     'ip_address' => $ipAddress,
+                ]);
+            }
+
+            return $lockedReservation->fresh(['product', 'customer', 'order']);
+        });
+    }
+
+    /**
+     * Approve a customer's submitted 50% downpayment proof (or Cash at Store payment) and confirm the reservation.
+     */
+    public static function approveDownpayment(Reservation $reservation, ?int $adminId = null, ?string $ipAddress = null): Reservation
+    {
+        return self::confirm($reservation, $adminId, $ipAddress);
+    }
+
+    /**
+     * Reject a submitted downpayment proof, keeping the reservation Pending and notifying the customer to re-upload.
+     */
+    public static function rejectDownpayment(
+        Reservation $reservation,
+        string $reason,
+        ?int $adminId = null,
+        ?string $ipAddress = null
+    ): Reservation {
+        return DB::transaction(function () use ($reservation, $reason, $adminId, $ipAddress) {
+            $lockedReservation = Reservation::where('id', $reservation->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($lockedReservation->status !== Reservation::STATUS_PENDING) {
+                throw new \Exception("Only Pending reservations can have their downpayment proof rejected. Current status: {$lockedReservation->status}.");
+            }
+
+            $cleanReason = trim($reason) !== '' ? trim($reason) : 'Payment proof could not be verified. Please upload a clear screenshot or receipt.';
+            $dpMeta = $lockedReservation->downpaymentMeta();
+            $dpMeta['method'] = $dpMeta['method'] ?? Reservation::DP_METHOD_GCASH;
+            $dpMeta['status'] = Reservation::DP_PROOF_REJECTED;
+            $dpMeta['rejection_reason'] = $cleanReason;
+            $dpMeta['verified_at'] = now()->toDateTimeString();
+            $dpMeta['verified_by'] = $adminId;
+
+            $items = $lockedReservation->lineItems();
+            $lockedReservation->notes = Reservation::encodeNotesWithMeta(
+                $lockedReservation->display_notes,
+                $lockedReservation->pickup_time,
+                count($items) > 1 ? $items : [],
+                $dpMeta
+            );
+            $lockedReservation->save();
+
+            // Mark matching unread admin notification as read now that admin reviewed it
+            $adminIds = User::where('role', 'admin')->pluck('id');
+            if ($adminIds->isNotEmpty()) {
+                AppNotification::whereIn('user_id', $adminIds)
+                    ->where('is_read', false)
+                    ->where('message', 'like', '%' . $lockedReservation->reservation_code . '%')
+                    ->update(['is_read' => true]);
+            }
+
+            // Notify customer with exact reason & link to re-upload proof
+            if ($lockedReservation->customer_id) {
+                AppNotification::create([
+                    'user_id' => $lockedReservation->customer_id,
+                    'title' => "Downpayment Proof Rejected ({$lockedReservation->reservation_code})",
+                    'message' => "Your 50% downpayment proof for reservation {$lockedReservation->reservation_code} was rejected. Reason: {$cleanReason} Please re-upload a valid proof of payment.",
+                    'link' => route('customer.reservations.receipt', $lockedReservation->id),
+                    'is_read' => false,
+                ]);
+            }
+
+            if ($adminId) {
+                AuditLog::create([
+                    'user_id' => $adminId,
+                    'action' => 'RESERVATION_DOWNPAYMENT_REJECTED',
+                    'details' => "Rejected 50% downpayment proof for reservation {$lockedReservation->reservation_code} ({$lockedReservation->customer_name}). Reason: {$cleanReason}",
+                    'ip_address' => $ipAddress,
+                ]);
+            }
+
+            return $lockedReservation->fresh(['product', 'customer', 'order']);
+        });
+    }
+
+    /**
+     * Allow a customer whose downpayment proof was rejected to resubmit proof (or switch to Cash at Store).
+     */
+    public static function resubmitDownpaymentProof(
+        Reservation $reservation,
+        string $method,
+        ?string $proofPath = null,
+        ?string $referenceNo = null
+    ): Reservation {
+        return DB::transaction(function () use ($reservation, $method, $proofPath, $referenceNo) {
+            $lockedReservation = Reservation::where('id', $reservation->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($lockedReservation->status !== Reservation::STATUS_PENDING) {
+                throw new \Exception('Payment proof can only be updated while the reservation is still Pending.');
+            }
+
+            $dpMeta = [
+                'method' => $method,
+                'preference' => $lockedReservation->payment_preference,
+                'proof_path' => $proofPath,
+                'reference_no' => $referenceNo && trim($referenceNo) !== '' ? trim($referenceNo) : null,
+                'status' => $method === Reservation::DP_METHOD_COD
+                    ? Reservation::DP_PROOF_COD
+                    : ($method === Reservation::DP_METHOD_CASH
+                        ? Reservation::DP_PROOF_PAY_AT_STORE
+                        : Reservation::DP_PROOF_PENDING),
+            ];
+            $dpMeta = array_filter($dpMeta, fn ($v) => $v !== null && $v !== '');
+
+            $items = $lockedReservation->lineItems();
+            $lockedReservation->notes = Reservation::encodeNotesWithMeta(
+                $lockedReservation->display_notes,
+                $lockedReservation->pickup_time,
+                count($items) > 1 ? $items : [],
+                $dpMeta
+            );
+            $lockedReservation->save();
+
+            $admins = User::where('role', 'admin')->get();
+            foreach ($admins as $admin) {
+                AppNotification::create([
+                    'user_id' => $admin->id,
+                    'title' => 'Downpayment Proof Resubmitted — Review Required',
+                    'message' => "{$lockedReservation->customer_name} resubmitted 50% downpayment proof (₱" . number_format((float) $lockedReservation->down_payment, 2) . " via {$method}) for reservation {$lockedReservation->reservation_code}.",
+                    'link' => route('admin.reservations.show', $lockedReservation->id),
+                    'is_read' => false,
                 ]);
             }
 
@@ -343,19 +896,26 @@ class ReservationService
                 throw new \Exception("Cannot mark reservation {$lockedReservation->reservation_code} as Ready for Pickup from status '{$lockedReservation->status}'.");
             }
 
-            $product = Product::where('id', $lockedReservation->product_id)
-                ->lockForUpdate()
-                ->firstOrFail();
+            $lockedProducts = self::lockReservationProducts($lockedReservation);
+            $items = $lockedReservation->lineItems();
 
             // Allocate ONLY if not already allocated (prevents duplicate allocation on Confirmed -> Ready for Pickup)
             if ($lockedReservation->allocated_quantity === 0) {
-                self::validateAndAllocateStock(
-                    $product,
-                    (int) $lockedReservation->quantity,
+                $allocatedTotal = self::allocateAvailableForItems(
+                    $items,
+                    $lockedProducts,
                     $lockedReservation->pickup_date->toDateString(),
                     $lockedReservation->id
                 );
-                $lockedReservation->allocated_quantity = (int) $lockedReservation->quantity;
+                $lockedReservation->allocated_quantity = $allocatedTotal;
+                if (count($items) > 1) {
+                    $lockedReservation->notes = Reservation::encodeNotesWithMeta(
+                        $lockedReservation->display_notes,
+                        $lockedReservation->pickup_time,
+                        $items,
+                        $lockedReservation->downpaymentMeta()
+                    );
+                }
                 if (!$lockedReservation->confirmed_at) {
                     $lockedReservation->confirmed_at = now();
                 }
@@ -366,10 +926,11 @@ class ReservationService
             $lockedReservation->save();
 
             if ($adminId) {
+                $itemsDesc = collect($items)->map(fn ($i) => "{$i['quantity']}x {$i['product_name']}")->implode(', ');
                 AuditLog::create([
                     'user_id' => $adminId,
                     'action' => 'RESERVATION_READY',
-                    'details' => "Marked reservation {$lockedReservation->reservation_code} as Ready for Pickup ({$lockedReservation->quantity}x {$product->product_name}). Reserved Stock remains {$product->reserved_stock}.",
+                    'details' => "Marked reservation {$lockedReservation->reservation_code} as Ready for Pickup ({$itemsDesc}).",
                     'ip_address' => $ipAddress,
                 ]);
             }
@@ -380,9 +941,9 @@ class ReservationService
 
     /**
      * Complete a Confirmed or Ready for Pickup reservation:
-     * - Releases Reserved Stock
-     * - Deducts Physical Stock via FIFO
-     * - Logs a single fulfilled Order + OrderItem + Sale into ledger/reports (no double-counting down payments)
+     * - Releases Reserved Stock for every reserved item
+     * - Deducts Physical Stock via FIFO for every reserved item
+     * - Logs a single fulfilled Order + OrderItems + Sale into ledger/reports (no double-counting down payments)
      */
     public static function complete(Reservation $reservation, ?int $adminId = null, ?string $ipAddress = null, string $paymentMethod = 'cash'): Reservation
     {
@@ -395,11 +956,9 @@ class ReservationService
                 throw new \Exception("Only Confirmed or Ready for Pickup reservations can be marked Completed. Current status: {$lockedReservation->status}.");
             }
 
-            $product = Product::where('id', $lockedReservation->product_id)
-                ->lockForUpdate()
-                ->firstOrFail();
+            $lockedProducts = self::lockReservationProducts($lockedReservation);
 
-            return self::completeLockedReservation($lockedReservation, $product, $adminId, $ipAddress, $paymentMethod);
+            return self::completeLockedReservation($lockedReservation, $lockedProducts, $adminId, $ipAddress, $paymentMethod);
         });
     }
 
@@ -467,7 +1026,7 @@ class ReservationService
                 throw new \Exception("Only Confirmed or Ready for Pickup reservations can be converted to Rider Delivery. Current status: {$lockedReservation->status}.");
             }
 
-            if ($lockedReservation->order_id !== null || ($lockedReservation->fulfillment_type ?? Reservation::FULFILLMENT_PICKUP) === Reservation::FULFILLMENT_DELIVERY) {
+            if ($lockedReservation->order_id !== null || $lockedReservation->status === Reservation::STATUS_OUT_FOR_DELIVERY) {
                 throw new \Exception("Reservation {$lockedReservation->reservation_code} has already been converted to Rider Delivery.");
             }
 
@@ -491,25 +1050,43 @@ class ReservationService
                 throw new \Exception('Please select an active delivery rider.');
             }
 
-            $product = Product::where('id', $lockedReservation->product_id)
-                ->lockForUpdate()
-                ->firstOrFail();
+            $lockedProducts = self::lockReservationProducts($lockedReservation);
+            $items = $lockedReservation->lineItems();
 
             // Keep stock locked in Reserved Stock while in transit (never deduct Physical Stock before rider confirms delivery)
             if ((int) $lockedReservation->allocated_quantity < (int) $lockedReservation->quantity) {
-                $missingQty = (int) $lockedReservation->quantity - (int) $lockedReservation->allocated_quantity;
-                self::validateAndAllocateStock(
-                    $product,
-                    $missingQty,
-                    $lockedReservation->pickup_date->toDateString(),
-                    $lockedReservation->id
-                );
+                foreach ($items as &$item) {
+                    $missingQty = (int) $item['quantity'] - (int) ($item['allocated_quantity'] ?? 0);
+                    if ($missingQty > 0) {
+                        self::validateAndAllocateStock(
+                            $lockedProducts->get((int) $item['product_id']),
+                            $missingQty,
+                            $lockedReservation->pickup_date->toDateString(),
+                            $lockedReservation->id
+                        );
+                        $item['allocated_quantity'] = (int) $item['quantity'];
+                    }
+                }
+                unset($item);
                 $lockedReservation->allocated_quantity = (int) $lockedReservation->quantity;
+                if (count($items) > 1) {
+                    $lockedReservation->notes = Reservation::encodeNotesWithMeta(
+                        $lockedReservation->display_notes,
+                        $lockedReservation->pickup_time,
+                        $items,
+                        $lockedReservation->downpaymentMeta()
+                    );
+                }
             }
+
+            $isUnpaidCod = $lockedReservation->isCashOnDelivery()
+                && empty($lockedReservation->downpayment_proof_path);
+
+            $effectiveDownPayment = $isUnpaidCod ? 0.00 : (float) $lockedReservation->down_payment;
 
             $breakdown = self::calculateDeliveryConversionBreakdown(
                 $lockedReservation->productSubtotal(),
-                (float) $lockedReservation->down_payment
+                $effectiveDownPayment
             );
 
             // Resolve customer User linkage
@@ -531,6 +1108,10 @@ class ReservationService
                 $orderNumber = $lockedReservation->reservation_code . '-DEL';
             }
 
+            $scheduleTime = $lockedReservation->pickup_time
+                ? ($lockedReservation->pickup_time . ':00')
+                : $nowManila->format('H:i:s');
+
             $orderPayload = [
                 'order_number' => $orderNumber,
                 'customer_id' => $customer->id,
@@ -541,7 +1122,7 @@ class ReservationService
                 'paid_at' => $breakdown['is_fully_paid'] ? $nowManila : null,
                 'delivery_address' => Str::limit($cleanAddress, 250),
                 'schedule_date' => $lockedReservation->pickup_date->toDateString(),
-                'schedule_time' => $nowManila->format('H:i:s'),
+                'schedule_time' => $scheduleTime,
                 'subtotal' => $breakdown['product_subtotal'],
                 'delivery_fee' => $breakdown['delivery_fee'],
                 'total_amount' => $breakdown['total_amount'],
@@ -557,19 +1138,22 @@ class ReservationService
 
             $order = Order::create($orderPayload);
 
-            $orderItem = OrderItem::create([
-                'order_id' => $order->id,
-                'product_id' => $product->id,
-                'quantity' => (int) $lockedReservation->quantity,
-                'price' => (float) $lockedReservation->unit_price,
-                'subtotal' => $breakdown['product_subtotal'],
-            ]);
+            foreach ($items as $item) {
+                $itemProduct = $lockedProducts->get((int) $item['product_id']);
+                $orderItem = OrderItem::create([
+                    'order_id' => $order->id,
+                    'product_id' => (int) $item['product_id'],
+                    'quantity' => (int) $item['quantity'],
+                    'price' => (float) $item['unit_price'],
+                    'subtotal' => (float) $item['subtotal'],
+                ]);
 
-            Product::saveOrderItemCustomization(
-                $orderItem->id,
-                $product->milk_type ?? 'Cow',
-                $lockedReservation->size ?? $product->size ?? 'Medium'
-            );
+                Product::saveOrderItemCustomization(
+                    $orderItem->id,
+                    $itemProduct?->milk_type ?? 'Cow',
+                    $item['size'] ?? $itemProduct?->size ?? 'Medium'
+                );
+            }
 
             Delivery::create([
                 'order_id' => $order->id,
@@ -595,11 +1179,12 @@ class ReservationService
             $collectionNote = $breakdown['is_fully_paid']
                 ? 'Fully Paid (₱0.00 to collect).'
                 : 'Collect Pending Balance (COD): ₱' . number_format($breakdown['pending_balance'], 2) . ' (Down Payment Paid: ₱' . number_format($breakdown['down_payment_paid'], 2) . ').';
+            $itemsSummary = collect($items)->map(fn ($i) => "{$i['quantity']}x {$i['product_name']}")->implode(', ');
 
             AppNotification::create([
                 'user_id' => $rider->id,
                 'title' => "Reservation Delivery Assigned: {$order->order_number}",
-                'message' => "Deliver {$lockedReservation->quantity}x {$product->product_name} to {$lockedReservation->customer_name} at {$cleanAddress}. {$collectionNote}",
+                'message' => "Deliver {$itemsSummary} to {$lockedReservation->customer_name} at {$cleanAddress}. {$collectionNote}",
                 'link' => route('rider.dashboard'),
                 'is_read' => false,
             ]);
@@ -652,25 +1237,28 @@ class ReservationService
             return $lockedReservation;
         }
 
-        $product = Product::where('id', $lockedReservation->product_id)
-            ->lockForUpdate()
-            ->firstOrFail();
+        $lockedProducts = self::lockReservationProducts($lockedReservation);
+        $items = $lockedReservation->lineItems();
 
-        $qty = (int) $lockedReservation->quantity;
-        $allocatedQty = (int) $lockedReservation->allocated_quantity;
+        foreach ($items as $item) {
+            $itemProduct = $lockedProducts->get((int) $item['product_id']);
+            if (!$itemProduct) {
+                continue;
+            }
+            $itemAllocated = (int) ($item['allocated_quantity'] ?? 0);
+            if ($itemAllocated > 0) {
+                $itemProduct->reserved_stock = max(0, (int) $itemProduct->reserved_stock - $itemAllocated);
+                $itemProduct->save();
+            }
 
-        if ($allocatedQty > 0) {
-            $product->reserved_stock = max(0, (int) $product->reserved_stock - $allocatedQty);
-            $product->save();
+            InventoryService::deductStock(
+                $itemProduct->id,
+                (int) $item['quantity'],
+                "Reservation Delivery Completed #{$lockedReservation->reservation_code}",
+                true,
+                $lockedReservation->pickup_date?->toDateString()
+            );
         }
-
-        InventoryService::deductStock(
-            $product->id,
-            $qty,
-            "Reservation Delivery Completed #{$lockedReservation->reservation_code}",
-            true,
-            $lockedReservation->pickup_date?->toDateString()
-        );
 
         $nowManila = Carbon::now('Asia/Manila');
 
@@ -690,12 +1278,16 @@ class ReservationService
         }
 
         if ($riderId) {
-            $freshProduct = $product->fresh();
             $codAmount = $order->collectibleCodAmount();
+            $itemsDesc = collect($items)->map(fn ($i) => "{$i['quantity']}x {$i['product_name']}")->implode(', ');
+            $commCalc = RiderCommissionService::calculateOrderCommission($order->riderCommissionBaseAmount());
+            $commAmountText = number_format($commCalc['commission_amount'], 2);
+            $collectionMethod = $order->balanceCollectionMethodLabel();
+
             AuditLog::create([
                 'user_id' => $riderId,
                 'action' => 'RESERVATION_DELIVERY_COMPLETED',
-                'details' => "Completed converted reservation delivery {$lockedReservation->reservation_code} ({$lockedReservation->customer_name}): deducted {$qty}x {$product->product_name} from Physical Stock, released Reserved Stock, logged sale ₱" . number_format((float) $order->total_amount, 2) . ", COD Balance to Remit: ₱" . number_format($codAmount, 2) . ". Stock now Physical: {$freshProduct->stock}, Reserved: {$freshProduct->reserved_stock}, Available: {$freshProduct->available_stock}.",
+                'details' => "Completed converted reservation delivery {$lockedReservation->reservation_code} ({$lockedReservation->customer_name}): deducted {$itemsDesc} from Physical Stock, released Reserved Stock, logged sale ₱" . number_format((float) $order->total_amount, 2) . ", Balance Collected ({$collectionMethod}): ₱" . number_format($codAmount, 2) . ", Rider Commission Earned: ₱{$commAmountText} ({$commCalc['tier_label']}).",
                 'ip_address' => $ipAddress,
             ]);
         }
@@ -729,16 +1321,26 @@ class ReservationService
             return $lockedReservation;
         }
 
-        $product = Product::where('id', $lockedReservation->product_id)
-            ->lockForUpdate()
-            ->firstOrFail();
+        $lockedProducts = self::lockReservationProducts($lockedReservation);
+        $items = $lockedReservation->lineItems();
 
-        $releasedQty = (int) $lockedReservation->allocated_quantity;
-        if ($releasedQty > 0) {
-            $product->reserved_stock = max(0, (int) $product->reserved_stock - $releasedQty);
-            $product->save();
+        $releasedQty = 0;
+        if ((int) $lockedReservation->allocated_quantity > 0) {
+            foreach ($items as $item) {
+                $itemAllocated = (int) ($item['allocated_quantity'] ?? 0);
+                if ($itemAllocated > 0) {
+                    $itemProduct = $lockedProducts->get((int) $item['product_id']);
+                    if ($itemProduct) {
+                        $itemProduct->reserved_stock = max(0, (int) $itemProduct->reserved_stock - $itemAllocated);
+                        $itemProduct->save();
+                    }
+                    $releasedQty += $itemAllocated;
+                }
+            }
             $lockedReservation->allocated_quantity = 0;
         }
+
+        $primaryProduct = $lockedProducts->get((int) $lockedReservation->product_id) ?? $lockedProducts->first();
 
         self::applyCancellationSnapshot(
             $lockedReservation,
@@ -747,7 +1349,7 @@ class ReservationService
             $actorId,
             $ipAddress,
             $releasedQty,
-            $product
+            $primaryProduct
         );
 
         return $lockedReservation->fresh(['product', 'customer', 'order', 'rider']);
@@ -830,16 +1432,26 @@ class ReservationService
                 throw new \Exception("Reservation {$lockedReservation->reservation_code} cannot be cancelled from status '{$lockedReservation->status}'.");
             }
 
-            $product = Product::where('id', $lockedReservation->product_id)
-                ->lockForUpdate()
-                ->firstOrFail();
+            $lockedProducts = self::lockReservationProducts($lockedReservation);
+            $items = $lockedReservation->lineItems();
 
-            $releasedQty = (int) $lockedReservation->allocated_quantity;
-            if ($releasedQty > 0) {
-                $product->reserved_stock = max(0, (int) $product->reserved_stock - $releasedQty);
-                $product->save();
+            $releasedQty = 0;
+            if ((int) $lockedReservation->allocated_quantity > 0) {
+                foreach ($items as $item) {
+                    $itemAllocated = (int) ($item['allocated_quantity'] ?? 0);
+                    if ($itemAllocated > 0) {
+                        $itemProduct = $lockedProducts->get((int) $item['product_id']);
+                        if ($itemProduct) {
+                            $itemProduct->reserved_stock = max(0, (int) $itemProduct->reserved_stock - $itemAllocated);
+                            $itemProduct->save();
+                        }
+                        $releasedQty += $itemAllocated;
+                    }
+                }
                 $lockedReservation->allocated_quantity = 0;
             }
+
+            $primaryProduct = $lockedProducts->get((int) $lockedReservation->product_id) ?? $lockedProducts->first();
 
             $defaultReason = $initiatedBy === Reservation::CANCELLED_BY_BUSINESS
                 ? 'Cancelled by business (unable to fulfill order).'
@@ -853,7 +1465,7 @@ class ReservationService
                 $adminId,
                 $ipAddress,
                 $releasedQty,
-                $product
+                $primaryProduct
             );
 
             return $lockedReservation->fresh(['product', 'customer', 'order', 'refundConfirmer']);
@@ -888,7 +1500,7 @@ class ReservationService
                 throw new \Exception("Reservation {$lockedReservation->reservation_code} does not have a pending refund amount to confirm.");
             }
 
-            $allowedMethods = ['Cash', 'GCash', 'Bank Transfer', 'Other'];
+            $allowedMethods = ['Cash', 'GCash', 'Other'];
             $normalizedMethod = in_array($refundMethod, $allowedMethods, true) ? $refundMethod : 'Cash';
             $cleanReference = $refundReference && trim($refundReference) !== '' ? trim($refundReference) : null;
             $refundAmount = round((float) $lockedReservation->refund_amount, 2);
@@ -1013,35 +1625,36 @@ class ReservationService
      */
     protected static function completeLockedReservation(
         Reservation $lockedReservation,
-        Product $product,
+        \Illuminate\Support\Collection $lockedProducts,
         ?int $adminId,
         ?string $ipAddress,
         string $paymentMethod = 'cash'
     ): Reservation {
-        $qty = (int) $lockedReservation->quantity;
-        $allocatedQty = (int) $lockedReservation->allocated_quantity;
+        $items = $lockedReservation->lineItems();
 
-        // 1. Release Reserved Stock first so this reservation's own units become deductible while still protecting other reservations
-        if ($allocatedQty > 0) {
-            $product->reserved_stock = max(0, (int) $product->reserved_stock - $allocatedQty);
-            $product->save();
+        // 1. Release Reserved Stock & deduct Physical Stock via FIFO for every item in the reservation
+        foreach ($items as $item) {
+            $itemProduct = $lockedProducts->get((int) $item['product_id']);
+            if (!$itemProduct) {
+                continue;
+            }
+            $itemAllocated = (int) ($item['allocated_quantity'] ?? 0);
+            if ($itemAllocated > 0) {
+                $itemProduct->reserved_stock = max(0, (int) $itemProduct->reserved_stock - $itemAllocated);
+                $itemProduct->save();
+            }
+
+            InventoryService::deductStock(
+                $itemProduct->id,
+                (int) $item['quantity'],
+                "Reservation Completed #{$lockedReservation->reservation_code}",
+                true,
+                $lockedReservation->pickup_date?->toDateString()
+            );
         }
 
-        // 2. Deduct Physical Stock via FIFO (preferring batches valid through pickup date)
-        InventoryService::deductStock(
-            $product->id,
-            $qty,
-            "Reservation Completed #{$lockedReservation->reservation_code}",
-            true,
-            $lockedReservation->pickup_date?->toDateString()
-        );
-
-        // 3. Resolve customer user record for Order/Sale ledger linkage
-        if ($lockedReservation->customer_id) {
-            $customer = User::find($lockedReservation->customer_id);
-        } else {
-            $customer = null;
-        }
+        // 2. Resolve customer user record for Order/Sale ledger linkage
+        $customer = $lockedReservation->customer_id ? User::find($lockedReservation->customer_id) : null;
 
         if (!$customer) {
             $customer = User::firstOrCreate(
@@ -1055,23 +1668,42 @@ class ReservationService
             );
         }
 
-        // 4. Create single fulfilled Order + OrderItem + Sale (never double-counts down payments)
+        // 3. Create single fulfilled Order + OrderItems + Sale (never double-counts down payments)
         $orderNumber = $lockedReservation->reservation_code;
         if (Order::where('order_number', $orderNumber)->exists()) {
             $orderNumber = $lockedReservation->reservation_code . '-' . strtoupper(Str::random(3));
         }
 
         $fulfillmentSummary = "Store Reservation Pickup ({$lockedReservation->customer_name} | {$lockedReservation->contact_number})";
-        if (!empty($lockedReservation->notes)) {
-            $fulfillmentSummary .= ' - ' . $lockedReservation->notes;
+        if (!empty($lockedReservation->display_notes)) {
+            $fulfillmentSummary .= ' - ' . $lockedReservation->display_notes;
         }
 
+        $productSubtotal = $lockedReservation->productSubtotal();
+        $deliveryFee = (float) ($lockedReservation->delivery_fee ?? 0.00);
         $totalAmount = (float) $lockedReservation->total_amount;
-        $normalizedMethod = in_array(strtolower($paymentMethod), ['cash', 'gcash', 'card', 'other'], true)
-            ? strtolower($paymentMethod)
-            : 'cash';
+        $downPaymentPaid = round(max(0.0, (float) $lockedReservation->down_payment), 2);
+        $remainingCollected = round(max(0.0, (float) $lockedReservation->remaining_balance), 2);
 
-        $order = Order::create([
+        $rawMethodKey = strtolower(trim($paymentMethod));
+        $normalizedMethod = match ($rawMethodKey) {
+            'gcash', 'gcash transfer' => 'gcash',
+            'card' => 'card',
+            'other' => 'other',
+            default => 'cash',
+        };
+        $displayPaymentMethod = match ($normalizedMethod) {
+            'gcash' => 'GCash',
+            'card' => 'Card',
+            'other' => 'Other',
+            default => 'Cash',
+        };
+
+        $scheduleTime = $lockedReservation->pickup_time
+            ? ($lockedReservation->pickup_time . ':00')
+            : now()->format('H:i:s');
+
+        $orderPayload = [
             'order_number' => $orderNumber,
             'customer_id' => $customer->id,
             'order_type' => 'Reservation',
@@ -1080,26 +1712,40 @@ class ReservationService
             'paid_at' => now(),
             'delivery_address' => Str::limit($fulfillmentSummary, 250),
             'schedule_date' => $lockedReservation->pickup_date->toDateString(),
-            'schedule_time' => now()->format('H:i:s'),
-            'subtotal' => $totalAmount,
-            'delivery_fee' => 0.00,
+            'schedule_time' => $scheduleTime,
+            'subtotal' => $productSubtotal,
+            'delivery_fee' => $deliveryFee,
             'total_amount' => $totalAmount,
             'order_status' => 'Delivered',
-        ]);
+        ];
+        if (Schema::hasColumn('orders', 'payment_channel')) {
+            $orderPayload['payment_channel'] = $displayPaymentMethod;
+        }
+        if (Schema::hasColumn('orders', 'down_payment_paid')) {
+            $orderPayload['down_payment_paid'] = $downPaymentPaid;
+        }
+        if (Schema::hasColumn('orders', 'pending_balance')) {
+            $orderPayload['pending_balance'] = $remainingCollected;
+        }
 
-        $orderItem = OrderItem::create([
-            'order_id' => $order->id,
-            'product_id' => $product->id,
-            'quantity' => $qty,
-            'price' => (float) $lockedReservation->unit_price,
-            'subtotal' => $totalAmount,
-        ]);
+        $order = Order::create($orderPayload);
 
-        Product::saveOrderItemCustomization(
-            $orderItem->id,
-            $product->milk_type ?? 'Cow',
-            $lockedReservation->size ?? $product->size ?? 'Medium'
-        );
+        foreach ($items as $item) {
+            $itemProduct = $lockedProducts->get((int) $item['product_id']);
+            $orderItem = OrderItem::create([
+                'order_id' => $order->id,
+                'product_id' => (int) $item['product_id'],
+                'quantity' => (int) $item['quantity'],
+                'price' => (float) $item['unit_price'],
+                'subtotal' => (float) $item['subtotal'],
+            ]);
+
+            Product::saveOrderItemCustomization(
+                $orderItem->id,
+                $itemProduct?->milk_type ?? 'Cow',
+                $item['size'] ?? $itemProduct?->size ?? 'Medium'
+            );
+        }
 
         Sale::create([
             'order_id' => $order->id,
@@ -1107,7 +1753,7 @@ class ReservationService
             'sales_date' => now()->toDateString(),
         ]);
 
-        // 5. Finalize Reservation record
+        // 4. Finalize Reservation record
         $lockedReservation->status = Reservation::STATUS_COMPLETED;
         $lockedReservation->allocated_quantity = 0;
         $lockedReservation->payment_status = Reservation::PAYMENT_PAID;
@@ -1116,18 +1762,40 @@ class ReservationService
         $lockedReservation->completed_at = now();
         $lockedReservation->save();
 
-        // 6. Audit Log
-        $freshProduct = $product->fresh();
+        // 4b. Record Admin's collection & remittance of pick-up remaining balance (regardless of payment method)
+        $ledgerAdminId = $adminId ?? User::where('role', 'admin')->orderBy('id')->value('id');
+        if ($ledgerAdminId && Schema::hasTable('cash_ledger_entries')) {
+            $ledgerData = [
+                'ledger_date' => Carbon::now('Asia/Manila')->toDateString(),
+                'admin_id' => $ledgerAdminId,
+                'rider_id' => null,
+                'rider_name' => 'Admin (Store Pick-up)',
+                'entry_type' => 'PICKUP_BALANCE_REMITTANCE',
+                'amount_expected' => $remainingCollected,
+                'amount_remitted' => $remainingCollected,
+                'variance' => 0.00,
+                'payment_method' => $displayPaymentMethod,
+                'notes' => "Pick-up reservation {$lockedReservation->reservation_code} ({$lockedReservation->customer_name}) — Downpayment: ₱" . number_format($downPaymentPaid, 2) . ", Remaining Balance Collected & Remitted by Admin: ₱" . number_format($remainingCollected, 2) . " ({$displayPaymentMethod}).",
+                'recorded_at' => now(),
+            ];
+            if (Schema::hasColumn('cash_ledger_entries', 'reservation_id')) {
+                $ledgerData['reservation_id'] = $lockedReservation->id;
+            }
+            CashLedgerEntry::create($ledgerData);
+        }
+
+        // 5. Audit Log
         if ($adminId) {
+            $itemsDesc = collect($items)->map(fn ($i) => "{$i['quantity']}x {$i['product_name']}")->implode(', ');
             AuditLog::create([
                 'user_id' => $adminId,
                 'action' => 'RESERVATION_COMPLETED',
-                'details' => "Completed reservation {$lockedReservation->reservation_code} ({$lockedReservation->customer_name}): deducted {$qty}x {$product->product_name} from Physical Stock, logged fulfilled sale of ₱" . number_format($totalAmount, 2) . " (Order #{$order->order_number}). Stock now Physical: {$freshProduct->stock}, Reserved: {$freshProduct->reserved_stock}, Available: {$freshProduct->available_stock}.",
+                'details' => "Completed pick-up reservation {$lockedReservation->reservation_code} ({$lockedReservation->customer_name}): deducted {$itemsDesc} from Physical Stock, logged fulfilled sale of ₱" . number_format($totalAmount, 2) . ", Downpayment: ₱" . number_format($downPaymentPaid, 2) . ", Remaining Balance Collected & Remitted by Admin: ₱" . number_format($remainingCollected, 2) . " via {$displayPaymentMethod} (Order #{$order->order_number}).",
                 'ip_address' => $ipAddress,
             ]);
         }
 
-        // 7. Refresh demand forecasts safely
+        // 6. Refresh demand forecasts safely
         try {
             $targetMonth = Carbon::now()->addMonth()->format('Y-m');
             ForecastService::generateAllProducts($targetMonth);
@@ -1166,11 +1834,11 @@ class ReservationService
         // 3. Validate non-expired batch stock valid through the scheduled pickup date (expiration_date >= max(today, pickup_date))
         $eligibleBatchStock = InventoryService::getEligibleBatchStockForDate($lockedProduct->id, $pickupDate);
 
-        $alreadyReservedForDateOrLater = (int) Reservation::where('product_id', $lockedProduct->id)
-            ->whereIn('status', Reservation::ALLOCATED_STATUSES)
+        $alreadyReservedForDateOrLater = (int) Reservation::whereIn('status', Reservation::ALLOCATED_STATUSES)
             ->whereDate('pickup_date', '>=', $pickupDate)
             ->when($excludeReservationId, fn ($q) => $q->where('id', '!=', $excludeReservationId))
-            ->sum('allocated_quantity');
+            ->get()
+            ->sum(fn (Reservation $r) => $r->allocatedQuantityForProduct($lockedProduct->id));
 
         $netEligibleForDate = max(0, $eligibleBatchStock - $alreadyReservedForDateOrLater);
 
@@ -1180,6 +1848,51 @@ class ReservationService
                 "Cannot reserve {$quantity} pieces of {$lockedProduct->product_name} for {$formattedDate}. Only {$netEligibleForDate} non-expired pieces have a batch expiration date on or after the scheduled pickup date."
             );
         }
+    }
+
+    /**
+     * Allocate up to currently available valid stock per product without rejecting low-stock or out-of-stock reservations.
+     * Mutates each item's `allocated_quantity` in place and returns the total allocated units.
+     */
+    protected static function allocateAvailableForItems(
+        array &$items,
+        \Illuminate\Support\Collection $lockedProducts,
+        string $pickupDate,
+        ?int $excludeReservationId = null
+    ): int {
+        $remainingByProduct = [];
+        $totalAllocated = 0;
+
+        foreach ($items as &$item) {
+            $pid = (int) $item['product_id'];
+            $product = $lockedProducts->get($pid);
+            if (!$product) {
+                $item['allocated_quantity'] = 0;
+                continue;
+            }
+
+            if (!array_key_exists($pid, $remainingByProduct)) {
+                $remainingByProduct[$pid] = InventoryService::getReservableStockForDate(
+                    $product,
+                    $pickupDate,
+                    $excludeReservationId
+                );
+            }
+
+            $reqQty = (int) $item['quantity'];
+            $allocQty = max(0, min($reqQty, (int) $remainingByProduct[$pid]));
+            $item['allocated_quantity'] = $allocQty;
+
+            if ($allocQty > 0) {
+                $product->reserved_stock = (int) ($product->reserved_stock ?? 0) + $allocQty;
+                $product->save();
+                $remainingByProduct[$pid] -= $allocQty;
+                $totalAllocated += $allocQty;
+            }
+        }
+        unset($item);
+
+        return $totalAllocated;
     }
 
     /**
@@ -1201,14 +1914,15 @@ class ReservationService
 
     /**
      * Compute consistent [downPayment, remainingBalance, paymentStatus] values.
-     * Strictly requires down payment > ₱0 and blocks Unpaid reservations.
+     * Strictly requires at least a 50% downpayment upon reservation, with the remaining 50% payable upon completion.
      */
     public static function resolvePaymentFields(float $totalAmount, float $downPayment, ?string $requestedPaymentStatus = null): array
     {
         $downPayment = round($downPayment, 2);
+        $requiredDownPayment = Reservation::requiredDownPaymentAmount($totalAmount);
 
         if ($requestedPaymentStatus === Reservation::PAYMENT_UNPAID) {
-            throw new \Exception('Unpaid reservations are not allowed. A down payment greater than ₱0.00 is required.');
+            throw new \Exception('Unpaid reservations are not allowed. A 50% downpayment is required upon reservation.');
         }
 
         if ($requestedPaymentStatus === Reservation::PAYMENT_PAID && $downPayment < $totalAmount) {
@@ -1216,7 +1930,11 @@ class ReservationService
         }
 
         if ($downPayment <= 0) {
-            throw new \Exception('A down payment greater than ₱0.00 is required before a reservation can be saved.');
+            throw new \Exception('A 50% downpayment (₱' . number_format($requiredDownPayment, 2) . ') is required upon reservation.');
+        }
+
+        if ($totalAmount > 0 && ($downPayment + 0.001) < $requiredDownPayment) {
+            throw new \Exception('A 50% downpayment (₱' . number_format($requiredDownPayment, 2) . ') is required upon reservation.');
         }
 
         if ($downPayment > $totalAmount) {

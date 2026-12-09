@@ -57,9 +57,124 @@ class Order extends Model
         return strtolower((string) $this->payment_status) === 'paid';
     }
 
+    public function isPaymentRejected(): bool
+    {
+        return strtolower((string) $this->payment_status) === 'rejected';
+    }
+
     public function isOnlinePayment(): bool
     {
+        return in_array(strtolower((string) $this->payment_method), ['online', 'gcash', 'xendit'], true);
+    }
+
+    public function isXenditPayment(): bool
+    {
         return strtolower((string) $this->payment_method) === 'xendit';
+    }
+
+    public function paymentReceiptPath(): ?string
+    {
+        if ($this->isXenditPayment()) {
+            return null;
+        }
+
+        $path = trim((string) ($this->xendit_invoice_url ?? ''));
+
+        return $path !== '' && str_starts_with($path, 'order-receipts/') ? $path : null;
+    }
+
+    public function hasPaymentReceipt(): bool
+    {
+        return $this->paymentReceiptPath() !== null;
+    }
+
+    public function paymentReceiptUrl(): ?string
+    {
+        $path = $this->paymentReceiptPath();
+
+        return $path ? asset('storage/' . $path) : null;
+    }
+
+    public function paymentDate(): ?\Carbon\Carbon
+    {
+        return $this->paid_at ?? $this->created_at;
+    }
+
+    public function isPaymentPendingVerification(): bool
+    {
+        return $this->isOnlinePayment()
+            && !$this->isXenditPayment()
+            && !$this->isPaid()
+            && !$this->isPaymentRejected();
+    }
+
+    public function paymentRejectionReason(): ?string
+    {
+        if ($this->isXenditPayment() || !$this->isPaymentRejected()) {
+            return null;
+        }
+
+        $raw = trim((string) ($this->xendit_invoice_id ?? ''));
+        if ($raw === '') {
+            return null;
+        }
+
+        if (str_starts_with($raw, 'rejected:')) {
+            $reason = trim(substr($raw, strlen('rejected:')));
+            return $reason !== '' ? $reason : null;
+        }
+
+        return $raw;
+    }
+
+    public function requiresPaymentApprovalBeforeProceeding(): bool
+    {
+        return $this->isOnlinePayment() && !$this->isPaid();
+    }
+
+    public function paymentStatusLabel(): string
+    {
+        if ($this->isPaid()) {
+            return 'Paid';
+        }
+
+        if ($this->isPaymentRejected()) {
+            return 'Payment Rejected';
+        }
+
+        if ($this->isOnlinePayment()) {
+            return 'Pending Verification';
+        }
+
+        return $this->order_type === 'Pickup' ? 'Cash at Store' : 'Cash on Delivery';
+    }
+
+    public function paymentStatusBadgeClasses(): string
+    {
+        if ($this->isPaid()) {
+            return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+        }
+
+        if ($this->isPaymentRejected()) {
+            return 'bg-rose-50 text-rose-700 border-rose-200';
+        }
+
+        if ($this->isOnlinePayment()) {
+            return 'bg-amber-50 text-amber-800 border-amber-200';
+        }
+
+        return 'bg-slate-100 text-slate-700 border-slate-200';
+    }
+
+    public function paymentMethodLabel(): string
+    {
+        return match (strtolower((string) $this->payment_method)) {
+            'online', 'gcash' => 'Online Payment (GCash QR)',
+            'xendit' => 'Online Payment (Xendit)',
+            'reservation_prepaid' => 'Reservation (Prepaid)',
+            'cash' => 'Cash (Walk-in)',
+            default => $this->order_type === 'Pickup' ? 'Cash on Delivery (Store Pickup)' : 'Cash on Delivery (COD)',
+        };
     }
 
     public function isReservationOrder(): bool
@@ -154,12 +269,25 @@ class Order extends Model
     }
 
     /**
+     * Whether this order has been delivered by the rider or completed at store.
+     */
+    public function isDelivered(): bool
+    {
+        return in_array($this->order_status, ['Delivered', 'Delivered - Pending Remittance', 'Paid & Remitted'], true)
+            || ($this->relationLoaded('delivery') && $this->delivery?->delivery_status === 'Delivered');
+    }
+
+    /**
      * Return the human-readable status badge label for the Admin UI and customer views.
      */
     public function statusBadgeLabel(): string
     {
         if ($this->isCancelledByCustomer()) {
             return 'Cancelled by Customer';
+        }
+
+        if ($this->isDelivered()) {
+            return 'Delivered';
         }
 
         return $this->order_status;
@@ -174,15 +302,17 @@ class Order extends Model
             return 'bg-rose-50 text-rose-700 border-rose-200';
         }
 
+        if ($this->isDelivered()) {
+            return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+        }
+
         return match ($this->order_status) {
             'Pending' => 'bg-amber-50 text-amber-700 border-amber-100',
             'Confirmed' => 'bg-sky-50 text-sky-700 border-sky-100',
             'Preparing' => 'bg-indigo-50 text-indigo-700 border-indigo-100',
             'Ready for Pickup' => 'bg-emerald-50 text-emerald-700 border-emerald-100',
             'Out for Delivery' => 'bg-purple-50 text-purple-700 border-purple-100',
-            'Delivered' => 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20',
-            'Delivered - Pending Remittance' => 'bg-amber-50 text-amber-800 border-amber-200',
-            'Paid & Remitted' => 'bg-emerald-50 text-emerald-800 border-emerald-200 font-bold',
+            'Arrived at Destination' => 'bg-teal-50 text-teal-700 border-teal-200',
             'Cancelled' => 'bg-rose-50 text-rose-600 border-rose-100',
             default => 'bg-slate-50 text-slate-600 border-slate-200',
         };
@@ -217,10 +347,114 @@ class Order extends Model
     }
 
     /**
-     * Calculate tiered delivery fee based on order subtotal and fulfillment type.
-     * - Subtotal >= ₱1,000: Free Delivery (₱0.00)
-     * - Subtotal >= ₱150 up to ₱999.99: ₱25.00
-     * - Subtotal < ₱150: ₱50.00
+     * Rider commission is always calculated on the full total order amount (including delivery fee).
+     */
+    public function hasDownpaymentCommissionBase(): bool
+    {
+        return false;
+    }
+
+    /**
+     * Amount used to calculate the rider's delivery commission:
+     * ₱25 for regular orders (< ₱3,000) and ₱50 for orders worth ₱3,000 or more.
+     */
+    public function riderCommissionBaseAmount(): float
+    {
+        return round(max(0.0, (float) $this->total_amount), 2);
+    }
+
+    /**
+     * Human-readable label for how the remaining balance (or order payment) was collected.
+     */
+    public function balanceCollectionMethodLabel(): string
+    {
+        $channel = trim((string) ($this->payment_channel ?? ''));
+        if ($channel !== '') {
+            return match (strtolower($channel)) {
+                'gcash', 'gcash transfer' => 'GCash',
+                'cash' => 'Cash',
+                'card' => 'Card',
+                'other' => 'Other',
+                default => $channel,
+            };
+        }
+
+        return $this->paymentMethodLabel();
+    }
+
+    public const MINIMUM_ONLINE_ORDER_SUBTOTAL = 300.00;
+
+    public const MINIMUM_DELIVERY_SUBTOTAL = 300.00;
+
+    public const DELIVERY_FEE = 25.00;
+
+    public const FREE_DELIVERY_THRESHOLD = 3000.00;
+
+    public const BULK_DISCOUNT_MIN_QTY = 12;
+
+    public const BULK_DISCOUNT_RATE = 0.05;
+
+    /**
+     * Calculate line pricing with automatic 5% bulk order discount per dozen (12 pieces).
+     * 12 pcs = 5%, 24 pcs = 10%, 36 pcs = 15%, etc.
+     *
+     * @return array{unit_price: float, quantity: int, dozens: int, discount_percentage: int, raw_subtotal: float, discount_rate: float, discount_amount: float, subtotal: float, has_bulk_discount: bool}
+     */
+    public static function calculateLinePricing(float $unitPrice, int $quantity): array
+    {
+        $qty = max(0, $quantity);
+        $cleanUnitPrice = round(max(0.0, $unitPrice), 2);
+        $rawSubtotal = round($cleanUnitPrice * $qty, 2);
+        $dozens = intdiv($qty, self::BULK_DISCOUNT_MIN_QTY);
+        $discountPercentage = min(100, $dozens * 5);
+        $discountRate = $discountPercentage / 100;
+        $hasBulkDiscount = $dozens >= 1;
+        $discountAmount = $hasBulkDiscount ? round($rawSubtotal * $discountRate, 2) : 0.00;
+        $subtotal = round(max(0.0, $rawSubtotal - $discountAmount), 2);
+
+        return [
+            'unit_price' => $cleanUnitPrice,
+            'quantity' => $qty,
+            'dozens' => $dozens,
+            'discount_percentage' => $discountPercentage,
+            'raw_subtotal' => $rawSubtotal,
+            'discount_rate' => $discountRate,
+            'discount_amount' => $discountAmount,
+            'subtotal' => $subtotal,
+            'has_bulk_discount' => $hasBulkDiscount,
+        ];
+    }
+
+    public const MINIMUM_ONLINE_ORDER_POLICY = 'Store Pick-up has no minimum order amount and no delivery fee. Home Delivery requires a minimum order of ₱300.00 with a ₱25.00 delivery fee.';
+
+    /**
+     * Check whether the given product subtotal meets the minimum requirement for Home Delivery.
+     */
+    public static function meetsMinimumOnlineOrder(float $subtotal): bool
+    {
+        return round($subtotal, 2) >= self::MINIMUM_DELIVERY_SUBTOTAL;
+    }
+
+    /**
+     * Alias specifically for delivery eligibility checks.
+     */
+    public static function meetsDeliveryMinimum(float $subtotal): bool
+    {
+        return self::meetsMinimumOnlineOrder($subtotal);
+    }
+
+    /**
+     * Calculate the remaining product subtotal needed to unlock Home Delivery.
+     */
+    public static function remainingForMinimumOnlineOrder(float $subtotal): float
+    {
+        return max(0.00, round(self::MINIMUM_DELIVERY_SUBTOTAL - round($subtotal, 2), 2));
+    }
+
+    /**
+     * Calculate delivery fee based on fulfillment type and subtotal.
+     * - Pick-up / Walk-in: ₱0.00 (Free)
+     * - Delivery: ₱0.00 (Free) when subtotal is ₱3,000.00 or more; otherwise ₱25.00 flat fee
      */
     public static function calculateDeliveryFee(float $subtotal, string $orderType = 'Delivery'): float
     {
@@ -228,15 +462,7 @@ class Order extends Model
             return 0.00;
         }
 
-        if ($subtotal >= 1000) {
-            return 0.00;
-        }
-
-        if ($subtotal >= 150) {
-            return 25.00;
-        }
-
-        return 50.00;
+        return round($subtotal, 2) >= self::FREE_DELIVERY_THRESHOLD ? 0.00 : self::DELIVERY_FEE;
     }
 
     /**
@@ -317,6 +543,51 @@ class Order extends Model
     public function chatThread(): MorphOne
     {
         return $this->morphOne(ChatThread::class, 'chatable');
+    }
+
+    public function rescheduleRequests(): HasMany
+    {
+        return $this->hasMany(OrderRescheduleRequest::class)->latest('id');
+    }
+
+    public function latestRescheduleRequest(): HasOne
+    {
+        return $this->hasOne(OrderRescheduleRequest::class)->latestOfMany();
+    }
+
+    /**
+     * Only allow rescheduling for orders that have not yet been delivered or cancelled.
+     */
+    public function canBeRescheduled(): bool
+    {
+        $blockedStatuses = [
+            'Delivered',
+            'Delivered - Pending Remittance',
+            'Paid & Remitted',
+            'Cancelled',
+            'Cancelled by Customer',
+        ];
+
+        if (in_array($this->order_status, $blockedStatuses, true)) {
+            return false;
+        }
+
+        if ($this->order_type === 'Walk-in') {
+            return false;
+        }
+
+        return true;
+    }
+
+    public function hasPendingRescheduleRequest(): bool
+    {
+        if ($this->relationLoaded('latestRescheduleRequest')) {
+            return (bool) ($this->latestRescheduleRequest && $this->latestRescheduleRequest->isPending());
+        }
+
+        return $this->rescheduleRequests()
+            ->where('status', OrderRescheduleRequest::STATUS_PENDING)
+            ->exists();
     }
 
     public function unreadChatCountFor(string $viewerRole): int

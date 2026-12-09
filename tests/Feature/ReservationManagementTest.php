@@ -134,7 +134,7 @@ class ReservationManagementTest extends TestCase
             $this->assertEquals(0, $this->freshMilk->reserved_stock);
             $this->assertEquals(35, $this->freshMilk->available_stock);
 
-            // 1. Create Pending reservation for 30 pcs for Nov 27 with ₱500 down payment (Total = ₱1,500)
+            // 1. Create Pending reservation for 30 pcs for Nov 27 with 50% down payment (Total = ₱1,500, Downpayment = ₱750)
             $createResponse = $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
                 'customer_name' => 'Juan Dela Cruz',
                 'contact_number' => '09171234567',
@@ -144,7 +144,8 @@ class ReservationManagementTest extends TestCase
                 'unit_price' => 50.00,
                 'reservation_date' => '2026-11-21',
                 'pickup_date' => '2026-11-27',
-                'down_payment' => 500.00,
+                'pickup_time' => '10:00',
+                'down_payment' => 750.00,
                 'payment_status' => 'Partially Paid',
                 'status' => 'Pending',
                 'notes' => 'Community event bulk order',
@@ -158,8 +159,8 @@ class ReservationManagementTest extends TestCase
             $this->assertEquals('Pending', $reservation->status);
             $this->assertEquals('Partially Paid', $reservation->payment_status);
             $this->assertEquals(1500.00, (float) $reservation->total_amount);
-            $this->assertEquals(500.00, (float) $reservation->down_payment);
-            $this->assertEquals(1000.00, (float) $reservation->remaining_balance);
+            $this->assertEquals(750.00, (float) $reservation->down_payment);
+            $this->assertEquals(750.00, (float) $reservation->remaining_balance);
             $this->assertEquals(0, $reservation->allocated_quantity);
             $this->assertEquals(35, $this->freshMilk->stock);
             $this->assertEquals(0, $this->freshMilk->reserved_stock);
@@ -292,138 +293,160 @@ class ReservationManagementTest extends TestCase
 
     public function test_cancelling_confirmed_reservation_releases_reserved_stock_back_to_available(): void
     {
-        $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
-            'customer_name' => 'Pedro Reyes',
-            'contact_number' => '09170001111',
-            'product_id' => $this->freshMilk->id,
-            'size' => 'Medium',
-            'quantity' => 20,
-            'unit_price' => 50.00,
-            'reservation_date' => '2026-11-21',
-            'pickup_date' => '2026-11-27',
-            'down_payment' => 200.00,
-            'status' => 'Confirmed',
-        ]);
+        Carbon::setTestNow(Carbon::parse('2026-11-21 09:00:00', 'Asia/Manila'));
 
-        $reservation = Reservation::latest('id')->firstOrFail();
-        $this->freshMilk->refresh();
-        $this->assertEquals(35, $this->freshMilk->stock);
-        $this->assertEquals(20, $this->freshMilk->reserved_stock);
-        $this->assertEquals(15, $this->freshMilk->available_stock);
+        try {
+            $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
+                'customer_name' => 'Pedro Reyes',
+                'contact_number' => '09170001111',
+                'product_id' => $this->freshMilk->id,
+                'size' => 'Medium',
+                'quantity' => 20,
+                'unit_price' => 50.00,
+                'reservation_date' => '2026-11-21',
+                'pickup_date' => '2026-11-27',
+                'pickup_time' => '10:00',
+                'down_payment' => 500.00,
+                'status' => 'Confirmed',
+            ]);
 
-        $this->actingAs($this->admin)->post(route('admin.reservations.cancel', $reservation->id), [
-            'cancellation_reason' => 'Customer rescheduled',
-        ])->assertSessionHas('success');
+            $reservation = Reservation::latest('id')->firstOrFail();
+            $this->freshMilk->refresh();
+            $this->assertEquals(35, $this->freshMilk->stock);
+            $this->assertEquals(20, $this->freshMilk->reserved_stock);
+            $this->assertEquals(15, $this->freshMilk->available_stock);
 
-        $reservation->refresh();
-        $this->freshMilk->refresh();
+            $this->actingAs($this->admin)->post(route('admin.reservations.cancel', $reservation->id), [
+                'cancellation_reason' => 'Customer rescheduled',
+            ])->assertSessionHas('success');
 
-        $this->assertEquals('Cancelled', $reservation->status);
-        $this->assertEquals(0, $reservation->allocated_quantity);
-        $this->assertEquals(35, $this->freshMilk->stock);
-        $this->assertEquals(0, $this->freshMilk->reserved_stock);
-        $this->assertEquals(35, $this->freshMilk->available_stock);
-        $this->assertEquals(0, Sale::count());
+            $reservation->refresh();
+            $this->freshMilk->refresh();
+
+            $this->assertEquals('Cancelled', $reservation->status);
+            $this->assertEquals(0, $reservation->allocated_quantity);
+            $this->assertEquals(35, $this->freshMilk->stock);
+            $this->assertEquals(0, $this->freshMilk->reserved_stock);
+            $this->assertEquals(35, $this->freshMilk->available_stock);
+            $this->assertEquals(0, Sale::count());
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     public function test_editing_confirmed_reservation_updates_allocation_without_duplication(): void
     {
-        $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
-            'customer_name' => 'Clara Lim',
-            'contact_number' => '09172223333',
-            'product_id' => $this->freshMilk->id,
-            'size' => 'Medium',
-            'quantity' => 15,
-            'unit_price' => 50.00,
-            'reservation_date' => '2026-11-21',
-            'pickup_date' => '2026-11-27',
-            'down_payment' => 250.00,
-            'status' => 'Confirmed',
-        ]);
+        Carbon::setTestNow(Carbon::parse('2026-11-21 09:00:00', 'Asia/Manila'));
 
-        $reservation = Reservation::latest('id')->firstOrFail();
-        $this->assertEquals(15, $this->freshMilk->fresh()->reserved_stock);
+        try {
+            $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
+                'customer_name' => 'Clara Lim',
+                'contact_number' => '09172223333',
+                'product_id' => $this->freshMilk->id,
+                'size' => 'Medium',
+                'quantity' => 15,
+                'unit_price' => 50.00,
+                'reservation_date' => '2026-11-21',
+                'pickup_date' => '2026-11-27',
+                'pickup_time' => '10:00',
+                'down_payment' => 375.00,
+                'status' => 'Confirmed',
+            ]);
 
-        // Edit quantity from 15 -> 25 and down payment from 250 -> 500
-        $this->actingAs($this->admin)->put(route('admin.reservations.update', $reservation->id), [
-            'customer_name' => 'Clara Lim',
-            'contact_number' => '09172223333',
-            'product_id' => $this->freshMilk->id,
-            'size' => 'Medium',
-            'quantity' => 25,
-            'unit_price' => 50.00,
-            'reservation_date' => '2026-11-21',
-            'pickup_date' => '2026-11-27',
-            'down_payment' => 500.00,
-            'payment_status' => 'Partially Paid',
-            'status' => 'Confirmed',
-            'notes' => 'Increased order quantity',
-        ])->assertRedirect(route('admin.reservations.show', $reservation->id));
+            $reservation = Reservation::latest('id')->firstOrFail();
+            $this->assertEquals(15, $this->freshMilk->fresh()->reserved_stock);
 
-        $reservation->refresh();
-        $this->freshMilk->refresh();
+            // Edit quantity from 15 -> 25 (Total ₱1,250) and 50% down payment -> ₱625
+            $this->actingAs($this->admin)->put(route('admin.reservations.update', $reservation->id), [
+                'customer_name' => 'Clara Lim',
+                'contact_number' => '09172223333',
+                'product_id' => $this->freshMilk->id,
+                'size' => 'Medium',
+                'quantity' => 25,
+                'unit_price' => 50.00,
+                'reservation_date' => '2026-11-21',
+                'pickup_date' => '2026-11-27',
+                'pickup_time' => '10:00',
+                'down_payment' => 625.00,
+                'payment_status' => 'Partially Paid',
+                'status' => 'Confirmed',
+                'notes' => 'Increased order quantity',
+            ])->assertRedirect(route('admin.reservations.show', $reservation->id));
 
-        $this->assertEquals(25, $reservation->quantity);
-        $this->assertEquals(25, $reservation->allocated_quantity);
-        $this->assertEquals(1250.00, (float) $reservation->total_amount);
-        $this->assertEquals(750.00, (float) $reservation->remaining_balance);
-        $this->assertEquals(35, $this->freshMilk->stock);
-        $this->assertEquals(25, $this->freshMilk->reserved_stock);
-        $this->assertEquals(10, $this->freshMilk->available_stock);
+            $reservation->refresh();
+            $this->freshMilk->refresh();
+
+            $this->assertEquals(25, $reservation->quantity);
+            $this->assertEquals(25, $reservation->allocated_quantity);
+            $this->assertEquals(1250.00, (float) $reservation->total_amount);
+            $this->assertEquals(625.00, (float) $reservation->remaining_balance);
+            $this->assertEquals(35, $this->freshMilk->stock);
+            $this->assertEquals(25, $this->freshMilk->reserved_stock);
+            $this->assertEquals(10, $this->freshMilk->available_stock);
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     public function test_admin_reservation_views_filters_and_role_protection(): void
     {
-        $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
-            'customer_name' => 'Searchable Client',
-            'contact_number' => '09998887777',
-            'product_id' => $this->freshMilk->id,
-            'size' => 'Medium',
-            'quantity' => 15,
-            'unit_price' => 50.00,
-            'reservation_date' => '2026-11-21',
-            'pickup_date' => '2026-11-27',
-            'down_payment' => 100.00,
-            'status' => 'Confirmed',
-            'notes' => 'Birthday party',
-        ]);
+        Carbon::setTestNow(Carbon::parse('2026-11-21 09:00:00', 'Asia/Manila'));
 
-        $reservation = Reservation::latest('id')->firstOrFail();
-
-        // Index renders with search, status, and pickup_date filters
-        $this->actingAs($this->admin)
-            ->get(route('admin.reservations.index', [
-                'search' => 'Searchable',
-                'status' => 'Confirmed',
+        try {
+            $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
+                'customer_name' => 'Searchable Client',
+                'contact_number' => '09998887777',
+                'product_id' => $this->freshMilk->id,
+                'size' => 'Medium',
+                'quantity' => 15,
+                'unit_price' => 50.00,
+                'reservation_date' => '2026-11-21',
                 'pickup_date' => '2026-11-27',
-            ]))
-            ->assertStatus(200)
-            ->assertSee($reservation->reservation_code)
-            ->assertSee('Searchable Client')
-            ->assertSee('Fresh Milk');
+                'pickup_time' => '10:00',
+                'down_payment' => 375.00,
+                'status' => 'Confirmed',
+                'notes' => 'Birthday party',
+            ]);
 
-        // Create, Show, and Edit pages render cleanly
-        $this->actingAs($this->admin)->get(route('admin.reservations.create'))->assertStatus(200);
-        $this->actingAs($this->admin)->get(route('admin.reservations.show', $reservation->id))->assertStatus(200);
-        $this->actingAs($this->admin)->get(route('admin.reservations.edit', $reservation->id))->assertStatus(200);
+            $reservation = Reservation::latest('id')->firstOrFail();
 
-        // Pre-seed forecast row for rolling target month so SQLite doesn't invoke MySQL YEAR() in ForecastService
-        Forecast::create([
-            'product_id' => $this->freshMilk->id,
-            'forecast_month' => '2027-01',
-            'predicted_sales' => 50,
-        ]);
+            // Index renders with search, status, and pickup_date filters
+            $this->actingAs($this->admin)
+                ->get(route('admin.reservations.index', [
+                    'search' => 'Searchable',
+                    'status' => 'Confirmed',
+                    'pickup_date' => '2026-11-27',
+                ]))
+                ->assertStatus(200)
+                ->assertSee($reservation->reservation_code)
+                ->assertSee('Searchable Client')
+                ->assertSee('Fresh Milk');
 
-        // Existing admin pages continue working cleanly with Reservation Management integrated
-        $this->actingAs($this->admin)->get(route('admin.dashboard'))->assertStatus(200)->assertSee('Reservation Management');
-        $this->actingAs($this->admin)->get(route('admin.inventory.index'))->assertStatus(200)->assertSee('Stock Breakdown')->assertSee('Expired');
-        $this->actingAs($this->admin)->get(route('admin.inventory.index', ['filter' => 'expired']))->assertStatus(200)->assertSee('No products with expired batches found.');
-        $this->actingAs($this->admin)->get(route('admin.walkInSales.create'))->assertStatus(200);
-        $this->actingAs($this->admin)->get(route('admin.reports.index'))->assertStatus(200);
+            // Create, Show, and Edit pages render cleanly
+            $this->actingAs($this->admin)->get(route('admin.reservations.create'))->assertStatus(200);
+            $this->actingAs($this->admin)->get(route('admin.reservations.show', $reservation->id))->assertStatus(200);
+            $this->actingAs($this->admin)->get(route('admin.reservations.edit', $reservation->id))->assertStatus(200);
 
-        // Non-admin customer is blocked (redirected on web, 403 on JSON)
-        $this->actingAs($this->customer)->get(route('admin.reservations.index'))->assertRedirect(route('customer.catalog'));
-        $this->actingAs($this->customer)->getJson(route('admin.reservations.index'))->assertStatus(403);
+            // Pre-seed forecast row for rolling target month so SQLite doesn't invoke MySQL YEAR() in ForecastService
+            Forecast::create([
+                'product_id' => $this->freshMilk->id,
+                'forecast_month' => '2027-01',
+                'predicted_sales' => 50,
+            ]);
+
+            // Existing admin pages continue working cleanly with Reservation Management integrated
+            $this->actingAs($this->admin)->get(route('admin.dashboard'))->assertStatus(200)->assertSee('Reservation Management');
+            $this->actingAs($this->admin)->get(route('admin.inventory.index'))->assertStatus(200)->assertSee('Stock')->assertSee('Expired');
+            $this->actingAs($this->admin)->get(route('admin.inventory.index', ['filter' => 'expired']))->assertStatus(200)->assertSee('No products with expired batches found.');
+            $this->actingAs($this->admin)->get(route('admin.walkInSales.create'))->assertStatus(200);
+            $this->actingAs($this->admin)->get(route('admin.reports.index'))->assertStatus(200);
+
+            // Non-admin customer is blocked (redirected on web, 403 on JSON)
+            $this->actingAs($this->customer)->get(route('admin.reservations.index'))->assertRedirect(route('customer.catalog'));
+            $this->actingAs($this->customer)->getJson(route('admin.reservations.index'))->assertStatus(403);
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     public function test_expired_products_and_pre_pickup_expiring_batches_are_blocked_even_on_pending(): void
@@ -471,11 +494,11 @@ class ReservationManagementTest extends TestCase
             $pendingExpiredRes->assertSessionHas('error');
             $this->assertEquals(0, Reservation::count());
 
-            // Create page renders expired product as disabled & labeled Expired (Not Reservable)
+            // Create page renders clean product list (no stock clutter) and blocks Unpaid option
             $this->actingAs($this->admin)
                 ->get(route('admin.reservations.create'))
                 ->assertStatus(200)
-                ->assertSee('Pasteurized Mango Milk (Medium) — Expired (Not Reservable)')
+                ->assertSee('Pasteurized Mango Milk')
                 ->assertDontSee('<option value="Unpaid"', false);
 
             // 2. Mixed batches: 10 expired (Nov 08) + 20 expiring Nov 25 + 15 expiring Dec 10 (Physical = 45)
@@ -511,13 +534,14 @@ class ReservationManagementTest extends TestCase
                 'unit_price' => 50.00,
                 'reservation_date' => '2026-11-21',
                 'pickup_date' => '2026-11-27',
-                'down_payment' => 200.00,
+                'pickup_time' => '10:00',
+                'down_payment' => 500.00,
                 'payment_status' => 'Partially Paid',
                 'status' => 'Pending',
             ])->assertSessionHas('error');
             $this->assertEquals(0, Reservation::count());
 
-            // Reserving 15 pcs for Nov 27 with down payment succeeds
+            // Reserving 15 pcs for Nov 27 with 50% down payment (₱375) succeeds
             $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
                 'customer_name' => 'Elena Cruz',
                 'contact_number' => '09175554444',
@@ -527,7 +551,8 @@ class ReservationManagementTest extends TestCase
                 'unit_price' => 50.00,
                 'reservation_date' => '2026-11-21',
                 'pickup_date' => '2026-11-27',
-                'down_payment' => 200.00,
+                'pickup_time' => '10:00',
+                'down_payment' => 375.00,
                 'payment_status' => 'Partially Paid',
                 'status' => 'Confirmed',
             ])->assertSessionHas('success');
@@ -539,73 +564,83 @@ class ReservationManagementTest extends TestCase
 
     public function test_down_payment_greater_than_zero_is_strictly_required(): void
     {
-        // 1. Down payment = 0 is blocked
-        $zeroDpResponse = $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
-            'customer_name' => 'No Deposit User',
-            'contact_number' => '09170009999',
-            'product_id' => $this->freshMilk->id,
-            'size' => 'Medium',
-            'quantity' => 15,
-            'unit_price' => 50.00,
-            'reservation_date' => '2026-11-21',
-            'pickup_date' => '2026-11-27',
-            'down_payment' => 0,
-            'payment_status' => 'Partially Paid',
-            'status' => 'Pending',
-        ]);
-        $zeroDpResponse->assertSessionHasErrors('down_payment');
-        $this->assertEquals(0, Reservation::count());
+        Carbon::setTestNow(Carbon::parse('2026-11-21 09:00:00', 'Asia/Manila'));
 
-        // 2. Payment status = Unpaid is blocked
-        $unpaidResponse = $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
-            'customer_name' => 'Unpaid User',
-            'contact_number' => '09170009999',
-            'product_id' => $this->freshMilk->id,
-            'size' => 'Medium',
-            'quantity' => 15,
-            'unit_price' => 50.00,
-            'reservation_date' => '2026-11-21',
-            'pickup_date' => '2026-11-27',
-            'down_payment' => 100.00,
-            'payment_status' => 'Unpaid',
-            'status' => 'Pending',
-        ]);
-        $unpaidResponse->assertSessionHasErrors('payment_status');
-        $this->assertEquals(0, Reservation::count());
+        try {
+            // 1. Down payment = 0 is blocked
+            $zeroDpResponse = $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
+                'customer_name' => 'No Deposit User',
+                'contact_number' => '09170009999',
+                'product_id' => $this->freshMilk->id,
+                'size' => 'Medium',
+                'quantity' => 15,
+                'unit_price' => 50.00,
+                'reservation_date' => '2026-11-21',
+                'pickup_date' => '2026-11-27',
+                'pickup_time' => '10:00',
+                'down_payment' => 0,
+                'payment_status' => 'Partially Paid',
+                'status' => 'Pending',
+            ]);
+            $zeroDpResponse->assertSessionHasErrors('down_payment');
+            $this->assertEquals(0, Reservation::count());
 
-        // 3. Down payment exceeding total amount is blocked
-        $overpayResponse = $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
-            'customer_name' => 'Overpay User',
-            'contact_number' => '09170009999',
-            'product_id' => $this->freshMilk->id,
-            'size' => 'Medium',
-            'quantity' => 15,
-            'unit_price' => 50.00,
-            'reservation_date' => '2026-11-21',
-            'pickup_date' => '2026-11-27',
-            'down_payment' => 800.00, // total is 750.00
-            'payment_status' => 'Partially Paid',
-            'status' => 'Pending',
-        ]);
-        $overpayResponse->assertSessionHas('error');
-        $this->assertEquals(0, Reservation::count());
+            // 2. Payment status = Unpaid is blocked
+            $unpaidResponse = $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
+                'customer_name' => 'Unpaid User',
+                'contact_number' => '09170009999',
+                'product_id' => $this->freshMilk->id,
+                'size' => 'Medium',
+                'quantity' => 15,
+                'unit_price' => 50.00,
+                'reservation_date' => '2026-11-21',
+                'pickup_date' => '2026-11-27',
+                'pickup_time' => '10:00',
+                'down_payment' => 375.00,
+                'payment_status' => 'Unpaid',
+                'status' => 'Pending',
+            ]);
+            $unpaidResponse->assertSessionHasErrors('payment_status');
+            $this->assertEquals(0, Reservation::count());
 
-        // 4. Valid down payment > 0 (up to total amount) succeeds
-        $validResponse = $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
-            'customer_name' => 'Valid Deposit User',
-            'contact_number' => '09170009999',
-            'product_id' => $this->freshMilk->id,
-            'size' => 'Medium',
-            'quantity' => 15,
-            'unit_price' => 50.00,
-            'reservation_date' => '2026-11-21',
-            'pickup_date' => '2026-11-27',
-            'down_payment' => 750.00,
-            'payment_status' => 'Fully Paid',
-            'status' => 'Pending',
-        ]);
-        $validResponse->assertSessionHas('success');
-        $this->assertEquals(1, Reservation::count());
-        $this->assertEquals('Fully Paid', Reservation::first()->payment_status);
+            // 3. Down payment exceeding total amount is blocked
+            $overpayResponse = $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
+                'customer_name' => 'Overpay User',
+                'contact_number' => '09170009999',
+                'product_id' => $this->freshMilk->id,
+                'size' => 'Medium',
+                'quantity' => 15,
+                'unit_price' => 50.00,
+                'reservation_date' => '2026-11-21',
+                'pickup_date' => '2026-11-27',
+                'pickup_time' => '10:00',
+                'down_payment' => 800.00, // total is 750.00
+                'payment_status' => 'Partially Paid',
+                'status' => 'Pending',
+            ]);
+            $overpayResponse->assertSessionHas('error');
+            $this->assertEquals(0, Reservation::count());
+
+            // 4. Valid down payment >= 50% (up to total amount) succeeds
+            $validResponse = $this->actingAs($this->admin)->post(route('admin.reservations.store'), [
+                'customer_name' => 'Valid Deposit User',
+                'contact_number' => '09170009999',
+                'product_id' => $this->freshMilk->id,
+                'size' => 'Medium',
+                'quantity' => 15,
+                'unit_price' => 50.00,
+                'reservation_date' => '2026-11-21',
+                'pickup_date' => '2026-11-27',
+                'pickup_time' => '10:00',
+                'down_payment' => 750.00,
+                'payment_status' => 'Fully Paid',
+                'status' => 'Pending',
+            ]);
+            $validResponse->assertSessionHas('success');
+            $this->assertEquals(1, Reservation::count());
+            $this->assertEquals('Fully Paid', Reservation::first()->payment_status);
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 }

@@ -17,16 +17,33 @@ class ChatMessageSent implements ShouldBroadcastNow
 
     public array $message;
 
-    public function __construct(ChatMessage $chatMessage)
+    public array $meta;
+
+    /** @var array<int, int> */
+    protected array $recipientIds;
+
+    /**
+     * @param array<int, int> $recipientIds
+     * @param array<string, mixed> $meta
+     */
+    public function __construct(ChatMessage $chatMessage, array $recipientIds = [], array $meta = [])
     {
         $this->message = $chatMessage->toPayload();
+        $this->recipientIds = array_values(array_unique(array_map('intval', $recipientIds)));
+        $this->meta = $meta;
     }
 
     public function broadcastOn(): array
     {
-        return [
+        $channels = [
             new PrivateChannel('transaction.chat.' . $this->message['chat_thread_id']),
         ];
+
+        foreach ($this->recipientIds as $recipientId) {
+            $channels[] = new PrivateChannel('App.Models.User.' . $recipientId);
+        }
+
+        return $channels;
     }
 
     public function broadcastAs(): string

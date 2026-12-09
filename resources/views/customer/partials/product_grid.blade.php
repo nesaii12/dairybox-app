@@ -9,19 +9,18 @@
             $inCart     = isset($cartQuantities) ? ($cartQuantities[$product->id] ?? 0) : 0;
             $maxInCart  = ($inCart >= $availStock) && !$outOfStock;
         @endphp
-        <div id="product-{{ $product->id }}" data-record-id="product-{{ $product->id }}" data-record-name="{{ strtolower($product->product_name) }}" data-product-url="{{ route('customer.product', $product->id) }}" class="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden flex flex-col group hover:shadow-md hover:-translate-y-1 transition-all duration-300 record-highlight-target cursor-pointer">
+        <div id="product-{{ $product->id }}" data-record-id="product-{{ $product->id }}" data-record-name="{{ strtolower($product->product_name) }}" data-product-url="{{ route('customer.product', $product->id) }}" class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden flex flex-col group hover:shadow-md hover:border-slate-300/80 transition-all duration-200 record-highlight-target cursor-pointer">
             <!-- Image Wrapper -->
-            <a href="{{ route('customer.product', $product->id) }}" class="aspect-square bg-slate-50 relative flex items-center justify-center overflow-hidden border-b border-slate-50 block cursor-pointer">
+            <a href="{{ route('customer.product', $product->id) }}" class="aspect-square bg-slate-50 relative flex items-center justify-center overflow-hidden border-b border-slate-100 block cursor-pointer">
                 @if($product->image)
                     <img src="{{ asset('storage/' . $product->image) }}" alt="{{ $product->product_name }}" class="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300">
                 @else
-                    <!-- Custom bottle illustration inside page layout -->
-                    <div class="flex flex-col items-center justify-center space-y-3">
-                        <div class="w-14 h-14 rounded-full bg-white shadow-sm flex items-center justify-center text-sky-500">
+                    <div class="flex flex-col items-center justify-center">
+                        <div class="w-12 h-12 rounded-full bg-white shadow-xs flex items-center justify-center text-sky-500">
                             @if(str_contains(strtolower($product->product_name), 'ice cream'))
-                                <i class="bi bi-egg-fried text-3xl"></i>
+                                <i class="bi bi-egg-fried text-2xl"></i>
                             @else
-                                <i class="bi bi-droplet-fill text-2xl"></i>
+                                <i class="bi bi-droplet-fill text-xl"></i>
                             @endif
                         </div>
                     </div>
@@ -29,20 +28,13 @@
 
                 <!-- Stock indicator badges -->
                 @if($outOfStock)
-                    <div class="absolute inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center pointer-events-none">
-                        <span class="bg-rose-600 text-white text-[10px] px-3 py-1.5 rounded-full font-bold shadow-md uppercase tracking-wider">
+                    <div class="absolute inset-0 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center pointer-events-none">
+                        <span class="bg-rose-600 text-white text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider">
                             {{ $isExpired ? 'Out of Stock' : 'Sold Out' }}
                         </span>
                     </div>
                 @elseif($isLowStock)
-                    <span class="absolute top-4 left-4 bg-amber-100/90 backdrop-blur border border-amber-200/50 text-amber-800 text-[10px] font-bold px-2.5 py-1 rounded-full shadow-2xs pointer-events-none">Only {{ $availStock }} left</span>
-                @endif
-
-                @if($product->flavor)
-                    <span class="absolute top-4 right-4 bg-white/95 backdrop-blur border border-slate-200/80 text-slate-800 text-[10px] font-bold px-2.5 py-1 rounded-full shadow-2xs flex items-center space-x-1 pointer-events-none">
-                        <i class="bi bi-tag-fill text-[9px] text-sky-500"></i>
-                        <span>{{ $product->flavor }}</span>
-                    </span>
+                    <span class="absolute top-3 left-3 bg-amber-100/95 text-amber-800 text-[10px] font-bold px-2.5 py-0.5 rounded-full pointer-events-none">Only {{ $availStock }} left</span>
                 @endif
             </a>
 
@@ -54,44 +46,35 @@
                 $defaultCardSize = in_array($product->size, $allowedCardSizes) ? $product->size : ($allowedCardSizes[0] ?? $product->size);
                 $cardMilkOptions = ['Carabao' => 'Carabao', 'Cow' => "Cow's Milk"];
                 $cardSizeOptions = ['Small', 'Medium', 'Large'];
+                $ratingCount = (int) ($product->ratings_count ?? $product->ratings()->count());
+                $ratingAvg = (float) ($product->ratings_avg_rating ?? ($ratingCount > 0 ? $product->ratings()->avg('rating') : 0));
+                $showFlavorSubtitle = $product->flavor && !str_contains(strtolower($product->product_name), strtolower($product->flavor));
             @endphp
-            <div class="p-5 flex-1 flex flex-col justify-between space-y-3.5">
-                @php
-                    $ratingCount = (int) ($product->ratings_count ?? $product->ratings()->count());
-                    $ratingAvg = (float) ($product->ratings_avg_rating ?? ($ratingCount > 0 ? $product->ratings()->avg('rating') : 0));
-                @endphp
-                <div class="space-y-2">
+            <div class="p-4 flex-1 flex flex-col justify-between space-y-3">
+                <div class="space-y-2.5">
                     <div>
-                        <!-- Product Rating Reference -->
-                        <a href="{{ route('customer.product', $product->id) }}#reviews-section" class="inline-flex items-center gap-1.5 text-[11px] mb-1 w-max group/rating" title="{{ $ratingCount > 0 ? number_format($ratingAvg, 1) . ' out of 5 (' . $ratingCount . ' ' . Str::plural('review', $ratingCount) . ')' : 'No reviews yet' }}">
-                            <span class="flex items-center text-amber-400 space-x-0.5 text-[10px]">
-                                @for($i = 1; $i <= 5; $i++)
-                                    @if($i <= round($ratingAvg))
-                                        <i class="bi bi-star-fill"></i>
-                                    @else
-                                        <i class="bi bi-star text-slate-300"></i>
-                                    @endif
-                                @endfor
-                            </span>
-                            <span class="font-bold {{ $ratingCount > 0 ? 'text-slate-700' : 'text-slate-400' }}">{{ number_format($ratingAvg, 1) }}</span>
-                            <span class="text-[10px] text-slate-400 font-medium group-hover/rating:text-sky-600 transition-colors">
-                                ({{ $ratingCount > 0 ? $ratingCount . ' ' . Str::plural('review', $ratingCount) : 'No reviews yet' }})
-                            </span>
-                        </a>
-
-                        <h3 class="text-sm sm:text-base font-bold text-slate-800 tracking-tight group-hover:text-sky-600 transition-colors truncate">
+                        <h3 class="text-sm font-bold text-slate-900 tracking-tight group-hover:text-sky-600 transition-colors truncate">
                             <a href="{{ route('customer.product', $product->id) }}">{{ $product->product_name }}</a>
                         </h3>
-                        @if($product->flavor)
-                            <p class="text-[11px] text-sky-600 font-bold mt-0.5 truncate">{{ $product->flavor }}</p>
-                        @endif
+                        <div class="flex items-center justify-between gap-2 mt-0.5">
+                            @if($showFlavorSubtitle)
+                                <p class="text-[11px] text-slate-500 font-medium truncate">{{ $product->flavor }}</p>
+                            @endif
+                            @if($ratingCount > 0)
+                                <a href="{{ route('customer.product', $product->id) }}#reviews-section" class="inline-flex items-center gap-1 text-[11px] shrink-0">
+                                    <i class="bi bi-star-fill text-amber-400 text-[10px]"></i>
+                                    <span class="font-bold text-slate-700">{{ number_format($ratingAvg, 1) }}</span>
+                                    <span class="text-[10px] text-slate-400">({{ $ratingCount }})</span>
+                                </a>
+                            @endif
+                        </div>
                     </div>
 
                     <!-- Milk Type & Size Customization Options -->
-                    <div class="space-y-1.5 pt-0.5">
+                    <div class="space-y-1.5">
                         <!-- Milk Type Pills -->
                         <div class="flex items-center gap-1 flex-wrap" data-card-milk-group="{{ $product->id }}">
-                            <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400 w-9 shrink-0">Milk:</span>
+                            <span class="text-[10px] font-semibold text-slate-400 w-8 shrink-0">Milk</span>
                             @foreach($cardMilkOptions as $mKey => $mLabel)
                                 @php
                                     $milkAvail = in_array($mKey, $allowedCardMilks);
@@ -105,18 +88,13 @@
                                         class="card-milk-pill px-2 py-0.5 rounded-md text-[10px] transition-all cursor-pointer {{ $isCurrMilk ? 'font-bold bg-sky-600 text-white border border-sky-600 shadow-2xs' : 'font-semibold bg-white text-slate-700 border border-slate-200 hover:border-sky-400 hover:text-sky-600' }}">
                                         {{ $mLabel }}
                                     </button>
-                                @else
-                                    <button type="button" disabled aria-disabled="true" title="{{ $mLabel }} unavailable"
-                                        class="px-2 py-0.5 rounded-md text-[10px] font-medium bg-slate-100 text-slate-400 border border-slate-200/70 line-through opacity-55 cursor-not-allowed select-none">
-                                        {{ $mLabel }}
-                                    </button>
                                 @endif
                             @endforeach
                         </div>
 
                         <!-- Size Pills -->
                         <div class="flex items-center gap-1 flex-wrap" data-card-size-group="{{ $product->id }}">
-                            <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400 w-9 shrink-0">Size:</span>
+                            <span class="text-[10px] font-semibold text-slate-400 w-8 shrink-0">Size</span>
                             @foreach($cardSizeOptions as $sOpt)
                                 @php
                                     $sizeAvail = in_array($sOpt, $allowedCardSizes);
@@ -131,76 +109,103 @@
                                         class="card-size-pill px-2 py-0.5 rounded-md text-[10px] transition-all cursor-pointer {{ $isCurrSize ? 'font-bold bg-sky-600 text-white border border-sky-600 shadow-2xs' : 'font-semibold bg-white text-slate-700 border border-slate-200 hover:border-sky-400 hover:text-sky-600' }}">
                                         {{ $sOpt }}
                                     </button>
-                                @else
-                                    <button type="button" disabled aria-disabled="true" title="{{ $sOpt }} unavailable"
-                                        class="px-2 py-0.5 rounded-md text-[10px] font-medium bg-slate-100 text-slate-400 border border-slate-200/70 line-through opacity-55 cursor-not-allowed select-none">
-                                        {{ $sOpt }}
-                                    </button>
                                 @endif
                             @endforeach
                         </div>
                     </div>
 
-                    <div class="space-y-0.5 pt-0.5 text-[10px] text-slate-400 font-medium">
-                        @if($product->manufacturing_date)
-                            <p class="flex items-center gap-1">
-                                <i class="bi bi-calendar2-check text-slate-400 text-[10px]"></i> Mfg: {{ \Carbon\Carbon::parse($product->manufacturing_date)->format('M d, Y') }}
-                            </p>
-                        @endif
-                        @if($product->expiration_date)
-                            <p class="flex items-center gap-1">
-                                <i class="bi bi-clock-history text-slate-400 text-[10px]"></i> Exp: {{ \Carbon\Carbon::parse($product->expiration_date)->format('M d, Y') }}
-                            </p>
-                        @endif
-                    </div>
+                    @if($product->expiration_date)
+                        <p class="text-[10px] text-slate-400 font-medium">
+                            Exp: {{ \Carbon\Carbon::parse($product->expiration_date)->format('M d, Y') }}
+                        </p>
+                    @endif
                 </div>
 
-                <!-- Price & Add-To-Cart Action -->
-                <div class="flex items-center justify-between pt-2 border-t border-slate-50">
-                    <div>
-                        <span class="card-product-price text-sm font-bold text-sky-600">₱{{ number_format($product->getPriceForSize($defaultCardSize), 2) }}</span>
-                        @if($isExpired)
-                            <span class="block text-[10px] text-rose-500 font-semibold">Out of Stock</span>
-                        @elseif(!$outOfStock)
-                            <span class="block text-[10px] text-slate-400 font-medium">{{ $availStock }} in stock</span>
-                        @endif
-                    </div>
-                    
+                <!-- Price, Quantity & Dual Ordering Actions (Add to Cart / Place Order) -->
+                <div class="pt-3 border-t border-slate-100 space-y-2.5">
                     @if(!$outOfStock)
                         @auth
                             @if(auth()->user()->isRestricted())
-                                <button type="button" disabled class="w-8 h-8 rounded-full bg-slate-100 text-slate-400 border border-slate-200 flex items-center justify-center cursor-not-allowed" title="Ordering restricted until {{ auth()->user()->restricted_until->format('M d, Y h:i A') }}">
-                                    <i class="bi bi-lock-fill text-xs"></i>
-                                </button>
+                                <div class="flex items-center justify-between">
+                                    <div>
+                                        <span class="card-product-price text-base font-black text-slate-900">₱{{ number_format($product->getPriceForSize($defaultCardSize), 2) }}</span>
+                                        <span class="block text-[10px] text-slate-500 font-semibold">Available Stock: {{ $availStock }} pcs</span>
+                                    </div>
+                                    <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-400 text-[11px] font-semibold" title="Ordering restricted until {{ auth()->user()->restricted_until->format('M d, Y h:i A') }}">
+                                        <i class="bi bi-lock-fill text-[10px]"></i> Restricted
+                                    </span>
+                                </div>
                             @else
                                 @php
                                     $availQty = max(1, $availStock);
                                 @endphp
-                                <form action="{{ route('customer.cart.add', $product->id) }}" method="POST" class="inline-flex items-center gap-1.5 add-to-cart-form" data-product-id="{{ $product->id }}" data-product-name="{{ $product->product_name }}" data-stock="{{ $availStock }}" data-in-cart="{{ $inCart }}">
+                                <form action="{{ route('customer.cart.add', $product->id) }}" method="POST" class="space-y-2.5 add-to-cart-form" data-product-id="{{ $product->id }}" data-product-name="{{ $product->product_name }}" data-stock="{{ $availStock }}" data-in-cart="{{ $inCart }}">
                                     @csrf
                                     <input type="hidden" name="milk_type" class="card-selected-milk" value="{{ $defaultCardMilk }}">
                                     <input type="hidden" name="size" class="card-selected-size" value="{{ $defaultCardSize }}">
-                                    <div class="catalog-qty-stepper flex items-center border border-slate-200 rounded-xl bg-slate-50/90 overflow-hidden h-8">
-                                        <button type="button" class="catalog-qty-minus px-2 h-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer text-xs" title="Decrease quantity">
-                                            <i class="bi bi-dash pointer-events-none"></i>
+
+                                    <div class="flex items-center justify-between gap-2">
+                                        <div>
+                                            <span class="card-product-price text-base font-black text-slate-900">₱{{ number_format($product->getPriceForSize($defaultCardSize), 2) }}</span>
+                                            <span class="block text-[10px] text-slate-500 font-semibold">Available Stock: {{ $availStock }} pcs</span>
+                                        </div>
+                                        <div class="catalog-qty-stepper flex items-center border border-slate-200 rounded-lg bg-slate-50 overflow-hidden h-8">
+                                            <button type="button" class="catalog-qty-minus px-2 h-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer text-xs" title="Decrease quantity">
+                                                <i class="bi bi-dash pointer-events-none"></i>
+                                            </button>
+                                            <input type="number" name="quantity" value="1" min="1" max="{{ $availQty }}"
+                                                class="catalog-qty-input w-7 text-center text-xs font-bold text-slate-800 bg-transparent border-0 p-0 focus:ring-0 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                                aria-label="Quantity">
+                                            <button type="button" class="catalog-qty-plus px-2 h-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer text-xs" title="Increase quantity">
+                                                <i class="bi bi-plus pointer-events-none"></i>
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div class="grid grid-cols-2 gap-1.5">
+                                        <button type="submit" class="add-to-cart-btn py-2 px-2.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer">
+                                            <i class="bi bi-cart-plus text-xs"></i>
+                                            <span>Add to Cart</span>
                                         </button>
-                                        <input type="number" name="quantity" value="1" min="1" max="{{ $availQty }}"
-                                            class="catalog-qty-input w-7 text-center text-xs font-bold text-slate-800 bg-transparent border-0 p-0 focus:ring-0 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                            aria-label="Quantity">
-                                        <button type="button" class="catalog-qty-plus px-2 h-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer text-xs" title="Increase quantity">
-                                            <i class="bi bi-plus pointer-events-none"></i>
+                                        <button type="submit"
+                                                formaction="{{ route('customer.checkout.buyNow', $product->id) }}"
+                                                data-buy-now="true"
+                                                class="buy-now-btn py-2 px-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 transition-colors shadow-2xs cursor-pointer">
+                                            <span>Place Order</span>
                                         </button>
                                     </div>
-                                    <button type="submit" class="add-to-cart-btn w-8 h-8 rounded-xl bg-[#0ea5e9] hover:bg-sky-600 text-white flex items-center justify-center transition-colors shadow-md shadow-sky-100 cursor-pointer animate-none hover:scale-105 active:scale-95 flex-shrink-0" title="Add to selection batch">
-                                        <i class="bi bi-cart-plus-fill text-xs"></i>
-                                    </button>
                                 </form>
                             @endif
                         @else
-                            <a href="{{ route('login') }}" class="w-8 h-8 rounded-full bg-[#0ea5e9] hover:bg-sky-600 text-white flex items-center justify-center transition-colors shadow-md shadow-sky-100 cursor-pointer hover:scale-105 active:scale-95" title="Sign in to add to cart">
-                                <i class="bi bi-plus text-lg font-bold"></i>
-                            </a>
+                            <div class="flex items-center justify-between gap-2">
+                                <div>
+                                    <span class="card-product-price text-base font-black text-slate-900">₱{{ number_format($product->getPriceForSize($defaultCardSize), 2) }}</span>
+                                    <span class="block text-[10px] text-slate-500 font-semibold">Available Stock: {{ $availStock }} pcs</span>
+                                </div>
+                                <a href="{{ route('login') }}" class="py-1.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold transition-colors">
+                                    Sign in to Order
+                                </a>
+                            </div>
                         @endauth
+                    @else
+                        <div class="flex items-center justify-between gap-2">
+                            <div>
+                                <span class="card-product-price text-base font-bold text-slate-400">₱{{ number_format($product->getPriceForSize($defaultCardSize), 2) }}</span>
+                                <span class="block text-[10px] text-rose-500 font-semibold">Available Stock: 0 pcs</span>
+                            </div>
+                            @auth
+                                @if(auth()->user()->role === 'customer')
+                                    <a href="{{ route('customer.reservations.create', ['product_id' => $product->id]) }}"
+                                       class="py-1.5 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold transition">
+                                        Reserve
+                                    </a>
+                                @else
+                                    <span class="text-[11px] font-semibold text-rose-500">Out of Stock</span>
+                                @endif
+                            @else
+                                <span class="text-[11px] font-semibold text-rose-500">Out of Stock</span>
+                            @endauth
+                        </div>
                     @endif
                 </div>
             </div>

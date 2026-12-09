@@ -1,15 +1,15 @@
 @extends('layouts.admin')
 
-@section('title', 'Sales Reporting & Analysis')
-@section('page_title', 'Sales Reporting & Analysis')
+@section('title', 'Reports')
+@section('page_title', 'Reports')
 
 @section('content')
 <div class="space-y-6">
     <!-- Top Header & Reporting Range -->
     <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-            <h2 class="text-2xl font-black text-slate-900 tracking-tight">Sales Reporting & Analytics</h2>
-            <p class="text-xs text-slate-500 mt-0.5">Evaluate sales trajectory, product demand, and make data-driven decisions based on selected periods.</p>
+            <h2 class="text-2xl font-extrabold text-slate-900 tracking-tight">Sales Reports</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Review sales totals, completed orders, and export summaries.</p>
         </div>
 
         <div class="flex items-center flex-wrap gap-2">

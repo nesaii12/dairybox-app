@@ -38,7 +38,7 @@ class PaymentController extends Controller
 
                 $order->update([
                     'payment_status' => 'paid',
-                    'order_status' => 'Confirmed',
+                    'order_status' => 'Preparing',
                     'payment_channel' => $paymentChannel,
                     'paid_at' => now(),
                 ]);

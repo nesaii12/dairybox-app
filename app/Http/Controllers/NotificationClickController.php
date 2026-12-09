@@ -9,18 +9,14 @@ use Illuminate\Http\Request;
 class NotificationClickController extends Controller
 {
     /**
-     * Handle clicking a notification: mark it as read and redirect to the designated record.
+     * Handle clicking a notification: redirect to the designated record without automatically removing unread status.
+     * Notifications remain unread until explicitly marked as read or confirmed by the user.
      */
     public function handleClick(Request $request, AppNotification $notification)
     {
         // Ensure user can only access their own notifications
         if ($notification->user_id !== auth()->id()) {
             abort(403, 'Unauthorized action.');
-        }
-
-        // Mark as read
-        if (!$notification->is_read) {
-            $notification->update(['is_read' => true]);
         }
 
         $targetUrl = $notification->target_url;

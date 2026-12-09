@@ -35,6 +35,12 @@ Broadcast::channel('rider.deliveries.{riderId}', function ($user, $riderId) {
 });
 
 Broadcast::channel('transaction.chat.{threadId}', function ($user, $threadId) {
-    $thread = ChatThread::with('chatable')->find($threadId);
-    return $thread ? $thread->canAccess($user) : false;
+    $thread = ChatThread::find($threadId);
+    if (!$thread) {
+        return false;
+    }
+    if (!$thread->isDirect()) {
+        $thread->loadMissing('chatable');
+    }
+    return $thread->canAccess($user);
 });

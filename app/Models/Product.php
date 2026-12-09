@@ -16,6 +16,68 @@ class Product extends Model
      */
     public const MAX_STOCK_LIMIT = 100;
 
+    public const SHELF_LIFE_YOGURT_DAYS = 24;
+    public const SHELF_LIFE_MILK_DAYS = 27;
+    public const SHELF_LIFE_GRAHAM_BAR_DAYS = 30;
+    public const SHELF_LIFE_ICE_CREAM_DAYS = 30;
+
+    /**
+     * Determine shelf life in days from category/product type:
+     * Yogurt = 24 days, Milk = 27 days, Graham Bar = 30 days, Ice Cream = 30 days.
+     */
+    public static function resolveShelfLifeDaysFor(?string $categoryName = null, ?string $productName = null): ?int
+    {
+        $haystack = strtolower(trim(($categoryName ?? '') . ' ' . ($productName ?? '')));
+        if ($haystack === '') {
+            return null;
+        }
+
+        if (str_contains($haystack, 'yogurt')) {
+            return self::SHELF_LIFE_YOGURT_DAYS;
+        }
+
+        if (str_contains($haystack, 'graham')) {
+            return self::SHELF_LIFE_GRAHAM_BAR_DAYS;
+        }
+
+        if (str_contains($haystack, 'ice cream') || str_contains($haystack, 'ice-cream')) {
+            return self::SHELF_LIFE_ICE_CREAM_DAYS;
+        }
+
+        if (str_contains($haystack, 'milk')) {
+            return self::SHELF_LIFE_MILK_DAYS;
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolve shelf life days for this product (prefers product/category shelf-life rules).
+     */
+    public function resolveShelfLifeDays(): ?int
+    {
+        $categoryName = $this->relationLoaded('category')
+            ? $this->category?->category_name
+            : ($this->category_id ? Category::where('id', $this->category_id)->value('category_name') : null);
+
+        $mapped = self::resolveShelfLifeDaysFor($categoryName, $this->product_name);
+        if ($mapped !== null) {
+            return $mapped;
+        }
+
+        $stored = (int) ($this->attributes['shelf_life_days'] ?? 0);
+        return $stored > 0 ? $stored : null;
+    }
+
+    /**
+     * Compute Y-m-d expiration date from a given stock-in timestamp using product shelf life.
+     */
+    public function calculateExpirationDateFrom(\Carbon\Carbon $stockInAt): ?string
+    {
+        $days = $this->resolveShelfLifeDays();
+        return $days !== null ? $stockInAt->copy()->addDays($days)->toDateString() : null;
+    }
+
     protected $fillable = [
         'category_id',
         'product_name',

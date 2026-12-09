@@ -198,7 +198,7 @@
             </div>
         </div>
 
-        <form action="{{ route('admin.settings.updateStore') }}" method="POST" class="p-6">
+        <form action="{{ route('admin.settings.updateStore') }}" method="POST" enctype="multipart/form-data" class="p-6">
             @csrf
             @method('PUT')
 
@@ -251,6 +251,54 @@
                     @error('store_address')
                         <p class="text-[11px] text-rose-500 font-medium mt-1">{{ $message }}</p>
                     @enderror
+                </div>
+            </div>
+
+            <!-- GCash QR Payment Configuration -->
+            <div class="border-t border-slate-100 pt-6 mb-6">
+                <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4 flex items-center gap-1.5">
+                    <i class="bi bi-qr-code-scan text-sky-600"></i>
+                    <span>GCash QR Payment Settings</span>
+                </h4>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
+                    <div>
+                        <label for="gcash_qr_image" class="block text-xs font-bold text-slate-700 mb-1.5">Registered GCash QR Code</label>
+                        <input type="file" id="gcash_qr_image" name="gcash_qr_image" accept="image/jpeg,image/png,image/webp"
+                            class="block w-full text-xs text-slate-700 border border-slate-300 rounded-xl bg-white p-1.5 focus:outline-none focus:border-sky-500">
+                        <p class="text-[11px] text-slate-500 mt-1">Automatically shown to customers who select GCash at checkout.</p>
+                        @error('gcash_qr_image')
+                            <p class="text-[11px] text-rose-500 font-medium mt-1">{{ $message }}</p>
+                        @enderror
+                        @if(!empty($settings['gcash_qr_path']))
+                            <div class="mt-3 inline-flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                                <img src="{{ asset('storage/' . $settings['gcash_qr_path']) }}" alt="Registered GCash QR" class="w-16 h-16 rounded-lg object-contain bg-white border border-slate-200">
+                                <div class="text-[11px]">
+                                    <span class="font-semibold text-emerald-700 block">QR Code Active</span>
+                                    <a href="{{ route('admin.dashboard') }}#gcash-qr-management" class="text-sky-700 hover:underline font-semibold">Manage / Delete on Dashboard &rarr;</a>
+                                </div>
+                            </div>
+                        @endif
+                    </div>
+
+                    <div>
+                        <label for="gcash_account_name" class="block text-xs font-bold text-slate-700 mb-1.5">GCash Account Name (Optional)</label>
+                        <input type="text" id="gcash_account_name" name="gcash_account_name" value="{{ old('gcash_account_name', $settings['gcash_account_name'] ?? '') }}"
+                            placeholder="e.g. DairyBox Official"
+                            class="block w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/15 focus:border-sky-500 shadow-2xs">
+                        @error('gcash_account_name')
+                            <p class="text-[11px] text-rose-500 font-medium mt-1">{{ $message }}</p>
+                        @enderror
+                    </div>
+
+                    <div>
+                        <label for="gcash_account_number" class="block text-xs font-bold text-slate-700 mb-1.5">GCash Mobile Number (Optional)</label>
+                        <input type="text" id="gcash_account_number" name="gcash_account_number" value="{{ old('gcash_account_number', $settings['gcash_account_number'] ?? '') }}"
+                            placeholder="e.g. 09171234567"
+                            class="block w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/15 focus:border-sky-500 shadow-2xs">
+                        @error('gcash_account_number')
+                            <p class="text-[11px] text-rose-500 font-medium mt-1">{{ $message }}</p>
+                        @enderror
+                    </div>
                 </div>
             </div>
 
@@ -486,12 +534,116 @@
             </div>
         </form>
     </div>
+
+    <!-- 5. Surigao City Delivery Areas (Barangays & Streets/Puroks) -->
+    <div id="surigao-delivery-areas" class="bg-white border border-slate-200/90 rounded-2xl shadow-xs overflow-hidden">
+        <div class="p-6 border-b border-slate-100 bg-slate-50/40 flex items-center justify-between gap-3">
+            <div class="flex items-center space-x-3">
+                <div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center border border-sky-100">
+                    <i class="bi bi-geo-alt-fill text-base"></i>
+                </div>
+                <div>
+                    <h3 class="text-sm font-bold text-slate-900">Surigao City Delivery Areas</h3>
+                    <p class="text-[11px] text-slate-500">Manage Surigao City barangays and their streets/puroks shown in customer delivery forms.</p>
+                </div>
+            </div>
+            <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">Surigao City Only</span>
+        </div>
+
+        <div class="p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form action="{{ route('admin.settings.deliveryAreas.save') }}" method="POST" class="lg:col-span-5 space-y-4">
+                @csrf
+                <input type="hidden" name="original_barangay" id="area_original_barangay" value="{{ old('original_barangay') }}">
+                <div>
+                    <label for="area_barangay" class="block text-xs font-bold text-slate-700 mb-1.5">Barangay Name</label>
+                    <input type="text" id="area_barangay" name="barangay" value="{{ old('barangay') }}" required
+                        placeholder="e.g. Espina, Navalca"
+                        class="block w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/15 focus:border-sky-500 shadow-2xs">
+                    @error('barangay')
+                        <p class="text-[11px] text-rose-500 font-medium mt-1">{{ $message }}</p>
+                    @enderror
+                </div>
+
+                <div>
+                    <label for="area_streets" class="block text-xs font-bold text-slate-700 mb-1.5">Streets / Puroks (comma or new-line separated)</label>
+                    <textarea id="area_streets" name="streets" rows="3" required
+                        placeholder="e.g. Purok 4, Purok 8, Purok 10"
+                        class="block w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/15 focus:border-sky-500 shadow-2xs">{{ old('streets') }}</textarea>
+                    @error('streets')
+                        <p class="text-[11px] text-rose-500 font-medium mt-1">{{ $message }}</p>
+                    @enderror
+                </div>
+
+                <div class="flex items-center gap-2">
+                    <button type="submit" id="area_submit_btn" class="px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold rounded-xl transition cursor-pointer">
+                        Save Barangay &amp; Streets
+                    </button>
+                    <button type="button" onclick="resetSurigaoAreaForm()" class="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition cursor-pointer">
+                        Clear
+                    </button>
+                </div>
+            </form>
+
+            <div class="lg:col-span-7 space-y-2.5">
+                @forelse($surigaoAreas ?? [] as $barangayName => $streetList)
+                    <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div class="space-y-1.5">
+                            <p class="text-xs font-bold text-slate-900">Brgy. {{ $barangayName }}, Surigao City</p>
+                            <div class="flex flex-wrap gap-1.5">
+                                @foreach($streetList as $st)
+                                    <span class="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700">{{ $st }}</span>
+                                @endforeach
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <button type="button"
+                                onclick="editSurigaoArea(@js($barangayName), @js(implode(', ', $streetList)))"
+                                class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 cursor-pointer">
+                                Edit
+                            </button>
+                            <form action="{{ route('admin.settings.deliveryAreas.delete') }}" method="POST" onsubmit="return confirm('Remove Brgy. {{ $barangayName }}?');">
+                                @csrf
+                                @method('DELETE')
+                                <input type="hidden" name="barangay" value="{{ $barangayName }}">
+                                <button type="submit" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 cursor-pointer">
+                                    Delete
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                @empty
+                    <div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+                        No Surigao City barangays configured yet. Add a barangay and its streets/puroks on the left.
+                    </div>
+                @endforelse
+            </div>
+        </div>
+    </div>
 </div>
 </div>
 @endsection
 
 @section('scripts')
 <script>
+    function editSurigaoArea(barangay, streets) {
+        const origEl = document.getElementById('area_original_barangay');
+        const bEl = document.getElementById('area_barangay');
+        const sEl = document.getElementById('area_streets');
+        if (origEl) origEl.value = barangay;
+        if (bEl) bEl.value = barangay;
+        if (sEl) sEl.value = streets;
+        if (bEl) bEl.focus();
+    }
+
+    function resetSurigaoAreaForm() {
+        const origEl = document.getElementById('area_original_barangay');
+        const bEl = document.getElementById('area_barangay');
+        const sEl = document.getElementById('area_streets');
+        if (origEl) origEl.value = '';
+        if (bEl) bEl.value = '';
+        if (sEl) sEl.value = '';
+    }
+
     function togglePasswordVisibility(fieldId, iconId) {
         const input = document.getElementById(fieldId);
         const icon = document.getElementById(iconId);

@@ -11,8 +11,10 @@ use App\Models\User;
 use App\Services\InventoryService;
 use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class CheckoutCodPaymentTest extends TestCase
@@ -72,8 +74,8 @@ class CheckoutCodPaymentTest extends TestCase
         $cartItem = CartItem::create([
             'cart_id' => $cart->id,
             'product_id' => $product->id,
-            'quantity' => 2,
-            'subtotal' => 240.00,
+            'quantity' => 3,
+            'subtotal' => 360.00,
         ]);
 
         return compact('customer', 'product', 'cart', 'cartItem');
@@ -88,19 +90,23 @@ class CheckoutCodPaymentTest extends TestCase
 
         $response->assertStatus(200);
 
-        // Assert Cash on Delivery is present and default selected
+        // Assert Cash on Delivery is present and default selected & highlighted
         $response->assertSee('Cash on Delivery');
         $response->assertSee('Pay upon Delivery');
         $response->assertSee('Prepare exact cash payment upon receiving your order from the dispatch rider.');
         $response->assertSee('value="cod"', false);
+        $response->assertSee('id="cod-selected-badge"', false);
 
-        // Assert GCash QR Live Chat info card is present
-        $response->assertSee('Online Payment via GCash QR');
-        $response->assertSee('Want to pay via GCash QR? Place your order as Cash on Delivery first, or contact our Admin in Live Chat to request the GCash QR code and verify your payment.');
-        $response->assertSee('Contact Admin via Live Chat');
+        // Assert Online Payment (GCash) is selectable with instant GCash QR code instructions
+        $response->assertSee('Online Payment (GCash)');
+        $response->assertSee('value="online"', false);
+        $response->assertSee('id="online-selected-badge"', false);
+        $response->assertSee('Instant QR Code');
 
-        // Assert Right-Hand Order Summary Note & Action Button
-        $response->assertSee('Payment Method: Cash on Delivery — Pay upon delivery or coordinate GCash QR with Admin via Live Chat.');
+        // Assert Selected Payment confirmation on checkout page & Order Summary
+        $response->assertSee('Selected Payment:');
+        $response->assertSee('id="summary-payment-method"', false);
+        $response->assertSee('Cash on Delivery (COD)');
         $response->assertSee('Place Order (COD) — ₱');
 
         // Assert Xendit card and branding are removed
@@ -135,6 +141,53 @@ class CheckoutCodPaymentTest extends TestCase
             'payment_status' => 'pending',
             'order_type' => 'Delivery',
         ]);
+    }
+
+    public function test_checkout_submission_allows_online_payment_and_displays_correctly_on_order_summary(): void
+    {
+        Storage::fake('public');
+        $data = $this->setupCustomerWithCart();
+
+        $nowManila = Carbon::now('Asia/Manila');
+        $scheduleDate = $nowManila->copy()->addDay()->format('Y-m-d');
+
+        $response = $this->actingAs($data['customer'])
+            ->post(route('customer.checkout.placeOrder'), [
+                'order_type' => 'Delivery',
+                'delivery_address' => '123 Main St, Barangay Centro, City',
+                'schedule_date' => $scheduleDate,
+                'schedule_time' => '08:00:00',
+                'payment_method' => 'online',
+                'payment_receipt' => UploadedFile::fake()->image('gcash-receipt.jpg'),
+                'item_ids' => [$data['cartItem']->id],
+            ]);
+
+        $response->assertRedirect(route('customer.orders.index'));
+        $response->assertSessionHas('success');
+
+        $this->assertDatabaseHas('orders', [
+            'customer_id' => $data['customer']->id,
+            'payment_method' => 'online',
+            'payment_channel' => 'GCash QR',
+            'payment_status' => 'pending',
+            'order_type' => 'Delivery',
+        ]);
+
+        $order = Order::where('customer_id', $data['customer']->id)->latest('id')->first();
+        $this->assertNotNull($order);
+        $this->assertTrue($order->isOnlinePayment());
+        $this->assertFalse($order->isXenditPayment());
+        $this->assertFalse($order->isPaid());
+        $this->assertTrue($order->hasPaymentReceipt());
+        Storage::disk('public')->assertExists($order->paymentReceiptPath());
+        $this->assertSame('Online Payment (GCash QR)', $order->paymentMethodLabel());
+
+        $showResponse = $this->actingAs($data['customer'])
+            ->get(route('customer.orders.show', $order));
+        $showResponse->assertStatus(200);
+        $showResponse->assertSee('Online Payment (GCash QR)');
+        $showResponse->assertSee('GCash QR Payment Verification');
+        $showResponse->assertDontSee('Pay with Xendit Now');
     }
 
     public function test_checkout_submission_rejects_xendit_payment_method(): void

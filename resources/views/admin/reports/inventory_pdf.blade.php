@@ -91,13 +91,14 @@
         <thead>
             <tr>
                 <th style="width: 40px;">Log ID</th>
+                <th style="width: 95px;">Batch #</th>
                 <th>Product Details</th>
-                <th style="width: 70px;">Type</th>
-                <th style="width: 50px; text-align: right;">Qty</th>
-                <th style="width: 70px; text-align: right;">Rem Stock</th>
-                <th>Expiration</th>
+                <th style="width: 65px;">Type</th>
+                <th style="width: 45px; text-align: right;">Qty</th>
+                <th style="width: 60px; text-align: right;">Rem</th>
+                <th style="width: 75px;">Stock-In</th>
+                <th style="width: 75px;">Expiration</th>
                 <th>Remarks / Reasons</th>
-                <th style="width: 95px;">Timestamp</th>
             </tr>
         </thead>
         <tbody>
@@ -105,20 +106,22 @@
             @php
                 $type = $log->stock_in > 0 ? 'Stock In' : 'Stock Out';
                 $qty = $log->stock_in > 0 ? $log->stock_in : $log->stock_out;
+                $stockInDate = $log->effectiveStockInDate();
             @endphp
             <tr>
                 <td>#{{ $log->id }}</td>
+                <td style="font-family: monospace; font-size: 10px; font-weight: bold;">{{ $log->displayBatchNumber() }}</td>
                 <td><strong>{{ $log->product->product_name }}</strong> ({{ $log->product->size }})</td>
                 <td style="color: {{ $log->stock_in > 0 ? '#10b981' : '#f43f5e' }}; font-weight: bold;">{{ $type }}</td>
                 <td style="text-align: right; font-weight: bold;">{{ $qty }}</td>
                 <td style="text-align: right;">{{ $log->remaining_stock }}</td>
+                <td>{{ $stockInDate ? $stockInDate->format('Y-m-d') : 'N/A' }}</td>
                 <td>{{ $log->expiration_date ? \Carbon\Carbon::parse($log->expiration_date)->format('Y-m-d') : 'N/A' }}</td>
                 <td>{{ $log->remarks }}</td>
-                <td style="font-size: 10px; color: #666666;">{{ $log->created_at->format('Y-m-d h:i A') }}</td>
             </tr>
             @empty
             <tr>
-                <td colspan="8" style="text-align: center; color: #999999; padding: 20px;">No inventory logs recorded for this date range.</td>
+                <td colspan="9" style="text-align: center; color: #999999; padding: 20px;">No inventory logs recorded for this date range.</td>
             </tr>
             @endforelse
         </tbody>

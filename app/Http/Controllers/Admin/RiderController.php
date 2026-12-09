@@ -46,7 +46,9 @@ class RiderController extends Controller
             'name' => 'required|string|max:255',
             'email' => 'required|string|email|max:255|unique:users',
             'password' => ['required', 'string', 'confirmed', Password::defaults()],
-            'phone' => 'required|string|max:20',
+            'phone' => ['required', 'string', 'regex:/^09\d{9}$/'],
+        ], [
+            'phone.regex' => 'Invalid number',
         ]);
 
         $rider = User::create([
@@ -85,8 +87,10 @@ class RiderController extends Controller
                 Rule::unique('users')->ignore($rider->id),
             ],
             'password' => ['nullable', 'string', 'confirmed', Password::defaults()],
-            'phone' => 'required|string|max:20',
+            'phone' => ['required', 'string', 'regex:/^09\d{9}$/'],
             'status' => 'required|in:active,restricted',
+        ], [
+            'phone.regex' => 'Invalid number',
         ]);
 
         $data = [

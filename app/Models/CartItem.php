@@ -27,11 +27,40 @@ class CartItem extends Model
     public function getUnitPriceAttribute(): float
     {
         if ($this->quantity > 0 && (float) $this->subtotal > 0) {
-            return (float) $this->subtotal / $this->quantity;
+            if ($this->quantity >= Order::BULK_DISCOUNT_MIN_QTY && $this->product) {
+                $custom = Product::getCartItemCustomization($this->id, $this->product);
+                $catalogPrice = (float) $this->product->getPriceForSize($custom['size'] ?? 'Medium');
+                $catalogBulk = Order::calculateLinePricing($catalogPrice, (int) $this->quantity)['subtotal'];
+                if (abs((float) $this->subtotal - $catalogBulk) <= 0.02) {
+                    return $catalogPrice;
+                }
+
+                $basePrice = (float) $this->product->price;
+                $baseBulk = Order::calculateLinePricing($basePrice, (int) $this->quantity)['subtotal'];
+                if (abs((float) $this->subtotal - $baseBulk) <= 0.02) {
+                    return $basePrice;
+                }
+            }
+
+            return round((float) $this->subtotal / $this->quantity, 2);
         }
 
-        $custom = Product::getCartItemCustomization($this->id, $this->product);
-        return $this->product ? $this->product->getPriceForSize($custom['size'] ?? 'Medium') : 0.00;
+        if ($this->product) {
+            $custom = Product::getCartItemCustomization($this->id, $this->product);
+            return (float) $this->product->getPriceForSize($custom['size'] ?? 'Medium');
+        }
+
+        return 0.00;
+    }
+
+    /**
+     * Breakdown of raw subtotal, 5% bulk discount (when qty >= 12), and final line subtotal.
+     *
+     * @return array{unit_price: float, quantity: int, raw_subtotal: float, discount_rate: float, discount_amount: float, subtotal: float, has_bulk_discount: bool}
+     */
+    public function getPricingAttribute(): array
+    {
+        return Order::calculateLinePricing($this->unit_price, (int) $this->quantity);
     }
 
     /**

@@ -52,8 +52,10 @@ class AppServiceProvider extends ServiceProvider
         View::composer('layouts.admin', function ($view) {
             try {
                 $pendingOrdersCount = Order::where('order_status', 'Pending')->count();
+                $sidebarOrdersCount = Order::whereIn('order_status', ['Pending', 'Confirmed'])->count();
             } catch (\Throwable $e) {
                 $pendingOrdersCount = 0;
+                $sidebarOrdersCount = 0;
             }
 
             try {
@@ -62,6 +64,16 @@ class AppServiceProvider extends ServiceProvider
                     ->count();
             } catch (\Throwable $e) {
                 $arrivedDeliveriesCount = 0;
+            }
+
+            try {
+                $userId = auth()->id();
+                $adminNotifCount = $userId ? AppNotification::where('user_id', $userId)->where('is_read', false)->count() : 0;
+                $adminNotifications = $userId ? AppNotification::where('user_id', $userId)->latest()->take(30)->get() : collect();
+            } catch (\Throwable $e) {
+                $userId = null;
+                $adminNotifCount = 0;
+                $adminNotifications = collect();
             }
 
             try {
@@ -75,7 +87,8 @@ class AppServiceProvider extends ServiceProvider
                 $pendingFleetCash = (float) $collectibleOrders->sum(fn ($o) => $o->collectibleCodAmount());
                 $pendingRemittanceRidersCount = $collectibleOrders->pluck('rider_id')->filter()->unique()->count();
 
-                $pendingRemittancesCount = $pendingFleetCash > 0 ? max(1, $pendingRemittanceRidersCount) : 0;
+                // Single source of truth matching actual pending remittance submissions + rider-delivered reserved orders awaiting confirmation
+                $pendingRemittancesCount = \App\Models\RiderRemittance::pendingActionCount();
             } catch (\Throwable $e) {
                 $pendingFleetCash = 0;
                 $pendingRemittanceRidersCount = 0;
@@ -86,15 +99,6 @@ class AppServiceProvider extends ServiceProvider
                 \App\Services\ExpiryNotificationService::checkAndNotify();
             } catch (\Throwable $e) {
                 // Ignore transient check errors
-            }
-
-            try {
-                $userId = auth()->id();
-                $adminNotifCount = $userId ? AppNotification::where('user_id', $userId)->where('is_read', false)->count() : 0;
-                $adminNotifications = $userId ? AppNotification::where('user_id', $userId)->latest()->take(30)->get() : collect();
-            } catch (\Throwable $e) {
-                $adminNotifCount = 0;
-                $adminNotifications = collect();
             }
 
             try {
@@ -110,6 +114,7 @@ class AppServiceProvider extends ServiceProvider
 
             $view->with([
                 'pendingOrdersCount' => $pendingOrdersCount,
+                'sidebarOrdersCount' => $sidebarOrdersCount,
                 'arrivedDeliveriesCount' => $arrivedDeliveriesCount,
                 'pendingFleetCash' => $pendingFleetCash,
                 'pendingRemittanceRidersCount' => $pendingRemittanceRidersCount,

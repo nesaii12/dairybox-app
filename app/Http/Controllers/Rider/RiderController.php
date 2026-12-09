@@ -8,12 +8,15 @@ use App\Models\Order;
 use App\Models\Sale;
 use App\Models\AppNotification;
 use App\Models\AuditLog;
+use App\Models\RiderRemittance;
 use App\Models\User;
 use App\Services\InventoryService;
 use App\Services\ReservationService;
+use App\Services\RiderCommissionService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class RiderController extends Controller
 {
@@ -32,26 +35,22 @@ class RiderController extends Controller
 
         $riderId = auth()->id();
 
-        // Auto-heal / synchronize any active orders assigned to this rider where Delivery row is missing
-        $assignedOrders = Order::where('rider_id', $riderId)
-            ->where('order_type', 'Delivery')
-            ->whereIn('order_status', ['Out for Delivery', 'Preparing', 'Confirmed'])
-            ->get();
+        // Sync any active Delivery orders assigned to this rider so they always appear automatically
+        $this->syncAssignedDeliveries($riderId);
 
-        foreach ($assignedOrders as $ao) {
-            Delivery::firstOrCreate(
-                ['order_id' => $ao->id],
-                [
-                    'rider_id' => $riderId,
-                    'delivery_status' => 'Out for Delivery',
-                ]
-            );
+        // Fetch active deliveries strictly matching orders currently assigned to this rider
+        $deliveryRelations = ['order.customer', 'order.orderItems.product', 'order.reservation'];
+        if (Schema::hasTable('order_reschedule_requests')) {
+            $deliveryRelations[] = 'order.latestRescheduleRequest';
         }
-
-        // Fetch active deliveries for the current rider
-        $deliveries = Delivery::with(['order.customer', 'order.orderItems.product', 'order.reservation'])
+        $deliveries = Delivery::with($deliveryRelations)
             ->where('rider_id', $riderId)
-            ->whereIn('delivery_status', ['Out for Delivery', 'Assigned'])
+            ->whereIn('delivery_status', ['Out for Delivery', 'Assigned', 'Arrived at Destination'])
+            ->whereHas('order', function ($q) use ($riderId) {
+                $q->where('rider_id', $riderId)
+                    ->where('order_type', 'Delivery')
+                    ->whereIn('order_status', ['Pending', 'Confirmed', 'Preparing', 'Out for Delivery', 'Arrived at Destination']);
+            })
             ->orderBy('created_at', 'asc')
             ->get();
 
@@ -70,7 +69,246 @@ class RiderController extends Controller
             ->take(5)
             ->get();
 
-        return view('rider.dashboard', compact('deliveries', 'pendingDispatchCount', 'pendingOrders'));
+        // Daily automatic rider commission summary
+        $dailyCommission = RiderCommissionService::getRiderDailySummary($riderId);
+
+        // Delivered orders awaiting remittance submission (proof of delivery)
+        $unremittedOrders = Order::with(['customer', 'reservation', 'delivery'])
+            ->where(function ($q) use ($riderId) {
+                $q->where('rider_id', $riderId)
+                  ->orWhereHas('delivery', function ($dq) use ($riderId) {
+                      $dq->where('rider_id', $riderId);
+                  });
+            })
+            ->where('order_type', 'Delivery')
+            ->whereNull('remittance_id')
+            ->whereIn('order_status', ['Delivered', 'Delivered - Pending Remittance'])
+            ->latest('updated_at')
+            ->get();
+
+        $recentRemittances = Schema::hasTable('rider_remittances')
+            ? RiderRemittance::with(['orders.customer', 'orders.reservation'])
+                ->where('rider_id', $riderId)
+                ->latest('id')
+                ->take(5)
+                ->get()
+            : collect();
+
+        return view('rider.dashboard', compact(
+            'deliveries',
+            'pendingDispatchCount',
+            'pendingOrders',
+            'dailyCommission',
+            'unremittedOrders',
+            'recentRemittances'
+        ));
+    }
+
+    /**
+     * Dedicated rider remittance submission page (opened automatically after confirming delivery).
+     */
+    public function remittancePage(Request $request)
+    {
+        if (!auth()->check()) {
+            return redirect()->route('login');
+        }
+
+        if (auth()->user()->role !== 'rider') {
+            if (auth()->user()->role === 'admin') {
+                return redirect()->route('admin.dashboard');
+            }
+            return redirect()->route('customer.catalog');
+        }
+
+        $riderId = auth()->id();
+        $selectedOrderId = $request->integer('order_id') ?: null;
+
+        $dailyCommission = RiderCommissionService::getRiderDailySummary($riderId);
+
+        $unremittedOrders = Order::with(['customer', 'reservation', 'delivery', 'orderItems.product'])
+            ->where(function ($q) use ($riderId) {
+                $q->where('rider_id', $riderId)
+                  ->orWhereHas('delivery', function ($dq) use ($riderId) {
+                      $dq->where('rider_id', $riderId);
+                  });
+            })
+            ->where('order_type', 'Delivery')
+            ->whereNull('remittance_id')
+            ->whereIn('order_status', ['Delivered', 'Delivered - Pending Remittance'])
+            ->latest('updated_at')
+            ->get();
+
+        $recentRemittances = Schema::hasTable('rider_remittances')
+            ? RiderRemittance::with(['orders.customer', 'orders.reservation'])
+                ->where('rider_id', $riderId)
+                ->latest('id')
+                ->take(10)
+                ->get()
+            : collect();
+
+        return view('rider.remittance', compact(
+            'unremittedOrders',
+            'recentRemittances',
+            'selectedOrderId',
+            'dailyCommission'
+        ));
+    }
+
+    /**
+     * Rider submits remittance after delivery; automatically confirms status and credits commission.
+     */
+    public function submitRemittance(Request $request)
+    {
+        abort_if(auth()->user()?->role !== 'rider', 403, 'Only riders can submit remittances.');
+
+        $request->validate([
+            'order_ids' => 'required|array|min:1',
+            'order_ids.*' => 'required|exists:orders,id',
+            'actual_amount' => 'required|numeric|min:0',
+            'payment_method' => 'required|string|in:Cash,GCash,GCash Transfer,Card,Other',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $rider = auth()->user();
+
+        $orders = Order::with(['customer', 'reservation'])
+            ->whereIn('id', $request->order_ids)
+            ->where(function ($q) use ($rider) {
+                $q->where('rider_id', $rider->id)
+                  ->orWhereHas('delivery', function ($dq) use ($rider) {
+                      $dq->where('rider_id', $rider->id);
+                  });
+            })
+            ->where('order_type', 'Delivery')
+            ->whereNull('remittance_id')
+            ->whereIn('order_status', ['Delivered', 'Delivered - Pending Remittance'])
+            ->get();
+
+        if ($orders->isEmpty()) {
+            return redirect()->back()->with('error', 'No eligible delivered orders selected for remittance.');
+        }
+
+        $expectedAmount = (float) $orders->sum(fn ($order) => $order->collectibleCodAmount());
+        $actualAmount = round((float) $request->actual_amount, 2);
+        $variance = round($actualAmount - $expectedAmount, 2);
+        $defaultAdminId = User::where('role', 'admin')->orderBy('id')->value('id') ?? $rider->id;
+
+        try {
+            DB::beginTransaction();
+
+            $referenceNo = RiderRemittance::generateReferenceNo();
+
+            $remittance = RiderRemittance::create([
+                'reference_no' => $referenceNo,
+                'rider_id' => $rider->id,
+                'admin_id' => $defaultAdminId,
+                'orders_count' => $orders->count(),
+                'expected_amount' => $expectedAmount,
+                'actual_amount' => $actualAmount,
+                'variance' => $variance,
+                'status' => 'confirmed',
+                'payment_method' => $request->payment_method,
+                'notes' => $request->notes,
+                'verified_at' => now(),
+            ]);
+
+            $totalCommissionEarned = 0.0;
+            foreach ($orders as $order) {
+                $collectible = $order->collectibleCodAmount();
+                $remittance->orders()->attach($order->id, [
+                    'amount' => $collectible,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+
+                $order->update([
+                    'remittance_id' => $remittance->id,
+                    'order_status' => 'Paid & Remitted',
+                    'payment_status' => 'paid',
+                    'paid_at' => $order->paid_at ?? now(),
+                ]);
+
+                $calc = RiderCommissionService::calculateOrderCommission($order->riderCommissionBaseAmount());
+                $totalCommissionEarned += $calc['commission_amount'];
+            }
+
+            \App\Models\CashLedgerEntry::updateOrCreate(
+                ['remittance_id' => $remittance->id],
+                [
+                    'ledger_date' => now('Asia/Manila')->toDateString(),
+                    'admin_id' => $defaultAdminId,
+                    'rider_id' => $rider->id,
+                    'rider_name' => $rider->name,
+                    'entry_type' => 'RIDER_REMITTANCE',
+                    'amount_expected' => $expectedAmount,
+                    'amount_remitted' => $actualAmount,
+                    'variance' => $variance,
+                    'payment_method' => $request->payment_method,
+                    'notes' => $request->notes,
+                    'recorded_at' => now(),
+                ]
+            );
+
+            $totalCommissionEarned = round($totalCommissionEarned, 2);
+            $orderNums = $orders->pluck('order_number')->implode(', ');
+
+            AppNotification::create([
+                'user_id' => $rider->id,
+                'title' => 'Remittance Completed & Commission Credited',
+                'message' => "Your remittance {$referenceNo} (₱" . number_format($actualAmount, 2) . ") is confirmed. ₱" . number_format($totalCommissionEarned, 2) . " commission has been automatically credited.",
+                'link' => route('rider.remittance'),
+                'is_read' => false,
+            ]);
+
+            $admins = User::where('role', 'admin')->get();
+            foreach ($admins as $admin) {
+                AppNotification::create([
+                    'user_id' => $admin->id,
+                    'title' => 'Rider Remittance Completed',
+                    'message' => "{$rider->name} remitted {$referenceNo} (₱" . number_format($actualAmount, 2) . ") for {$orderNums}. Status: Confirmed.",
+                    'link' => route('admin.remittances.index'),
+                    'is_read' => false,
+                ]);
+            }
+
+            AuditLog::create([
+                'user_id' => $rider->id,
+                'action' => 'RIDER_REMITTANCE_CONFIRMED',
+                'details' => "Rider {$rider->name} remitted {$referenceNo} for {$orders->count()} order(s) ({$orderNums}), amount ₱" . number_format($actualAmount, 2) . ". Auto-credited commission: ₱" . number_format($totalCommissionEarned, 2),
+                'ip_address' => $request->ip(),
+            ]);
+
+            DB::commit();
+
+            return redirect()->route('rider.dashboard')
+                ->with('success', "Remittance {$referenceNo} completed! ₱" . number_format($totalCommissionEarned, 2) . " commission has been credited.");
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return redirect()->back()
+                ->withInput()
+                ->with('error', 'Failed to submit remittance: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Ensure every active delivery order assigned to this rider has a synced Delivery row.
+     */
+    private function syncAssignedDeliveries(int $riderId): void
+    {
+        $assignedOrders = Order::where('rider_id', $riderId)
+            ->where('order_type', 'Delivery')
+            ->whereIn('order_status', ['Pending', 'Confirmed', 'Preparing', 'Out for Delivery', 'Arrived at Destination'])
+            ->get(['id', 'rider_id']);
+
+        foreach ($assignedOrders as $ao) {
+            Delivery::updateOrCreate(
+                ['order_id' => $ao->id],
+                [
+                    'rider_id' => $riderId,
+                    'delivery_status' => 'Out for Delivery',
+                ]
+            );
+        }
     }
 
     /**
@@ -79,6 +317,7 @@ class RiderController extends Controller
     public function liveCheck(Request $request)
     {
         $riderId = auth()->id();
+        $this->syncAssignedDeliveries($riderId);
 
         $unreadCount = AppNotification::where('user_id', $riderId)
             ->where('is_read', false)
@@ -89,7 +328,12 @@ class RiderController extends Controller
             ->first();
 
         $activeDeliveriesCount = Delivery::where('rider_id', $riderId)
-            ->whereIn('delivery_status', ['Out for Delivery', 'Assigned'])
+            ->whereIn('delivery_status', ['Out for Delivery', 'Assigned', 'Arrived at Destination'])
+            ->whereHas('order', function ($q) use ($riderId) {
+                $q->where('rider_id', $riderId)
+                    ->where('order_type', 'Delivery')
+                    ->whereIn('order_status', ['Pending', 'Confirmed', 'Preparing', 'Out for Delivery', 'Arrived at Destination']);
+            })
             ->count();
 
         $pendingDispatchCount = Order::where('order_type', 'Delivery')
@@ -119,7 +363,7 @@ class RiderController extends Controller
             abort(403);
         }
 
-        if ($delivery->delivery_status !== 'Out for Delivery') {
+        if (!in_array($delivery->delivery_status, ['Out for Delivery', 'Assigned'], true)) {
             return redirect()->back()->with('error', 'Only active deliveries can be marked as arrived.');
         }
 
@@ -128,53 +372,57 @@ class RiderController extends Controller
 
         $delivery->update([
             'arrived_at' => $nowInManila,
+            'delivery_status' => 'Out for Delivery',
         ]);
 
         $order = $delivery->order;
         if ($order) {
-            $order->touch();
+            $order->update(['order_status' => 'Arrived at Destination']);
         }
 
         $formattedTime = $nowInManila->format('h:i A');
+        $riderName = $delivery->rider?->name ?? auth()->user()?->name ?? 'Your rider';
 
-        // Notify customer that rider is at the destination
+        // Notify the customer directly that the rider has arrived at the destination
         if ($order && $order->customer_id) {
             AppNotification::create([
                 'user_id' => $order->customer_id,
-                'title' => 'Rider Arrived at Location',
-                'message' => "Your rider has arrived at the destination for Order {$order->order_number} at {$formattedTime}. Please prepare to receive your items.",
+                'title' => 'Rider Arrived at Destination',
+                'message' => "{$riderName} has arrived at your location for Order {$order->order_number} at {$formattedTime}. Please prepare to receive your items.",
                 'link' => route('customer.orders.show', $order->id),
                 'is_read' => false,
             ]);
         }
 
-        // Notify admin
-        $admins = User::where('role', 'admin')->get();
-        $riderName = $delivery->rider?->name ?? 'Assigned Rider';
-        foreach ($admins as $admin) {
-            AppNotification::create([
-                'user_id' => $admin->id,
-                'title' => "Rider Arrived: {$order->order_number}",
-                'message' => "Rider {$riderName} arrived at customer location for Order {$order->order_number} at {$formattedTime}.",
-                'link' => route('admin.deliveries.index', ['search' => $order->order_number]),
-                'is_read' => false,
-            ]);
+        // Notify all Admins so arrival is visible in admin notifications and order status
+        if ($order) {
+            $admins = User::where('role', 'admin')->get();
+            foreach ($admins as $admin) {
+                AppNotification::create([
+                    'user_id' => $admin->id,
+                    'title' => 'Rider Arrived at Destination',
+                    'message' => "{$riderName} has arrived at destination for Order {$order->order_number} at {$formattedTime}.",
+                    'link' => route('admin.orders.show', $order->id),
+                    'is_read' => false,
+                ]);
+            }
         }
 
         AuditLog::create([
             'user_id' => auth()->id(),
             'action' => 'RIDER_ARRIVED',
-            'details' => "Rider arrived at location for Order {$order->order_number} at {$formattedTime} (Philippine Time)",
+            'details' => "Rider arrived at destination for Order {$order->order_number} at {$formattedTime} (Philippine Time) — Customer notified",
             'ip_address' => $request->ip(),
         ]);
 
-        return redirect()->route('rider.dashboard')->with('success', "Arrival recorded at {$formattedTime} for Order {$order->order_number}. Customer notified.");
+        return redirect()->back()->with('success', "Customer notified of your arrival at {$formattedTime} for Order {$order->order_number}.");
     }
 
     public function updateStatus(Request $request, Delivery $delivery)
     {
         $request->validate([
             'status' => 'required|in:Delivered,Failed Delivery,Cancelled',
+            'balance_payment_method' => 'nullable|string|in:Cash,GCash,GCash Transfer,Card,Other',
             'cancellation_reason' => 'nullable|string|max:255',
             'cancelled_after_arrival' => 'nullable|boolean',
         ]);
@@ -220,6 +468,14 @@ class RiderController extends Controller
                 $orderData = [
                     'order_status' => $orderStatus,
                 ];
+                if ($requiresRemittance && Schema::hasColumn('orders', 'payment_channel')) {
+                    $rawBalanceMethod = trim((string) $request->input('balance_payment_method', ''));
+                    if ($rawBalanceMethod !== '') {
+                        $orderData['payment_channel'] = $rawBalanceMethod === 'GCash Transfer' ? 'GCash' : $rawBalanceMethod;
+                    } elseif (empty($order->payment_channel)) {
+                        $orderData['payment_channel'] = 'Cash';
+                    }
+                }
                 if (!$requiresRemittance) {
                     $orderData['payment_status'] = 'paid';
                     $orderData['paid_at'] = $order->paid_at ?? $nowManila;
@@ -237,9 +493,26 @@ class RiderController extends Controller
             // 3. Fulfill downstream consequences
             if ($newStatus === 'Delivered') {
                 if ($linkedReservation) {
+                    $resTotalAmount = round((float) $order->total_amount, 2);
+                    $resDownPayment = round((float) ($order->down_payment_paid > 0 ? $order->down_payment_paid : $linkedReservation->down_payment), 2);
+                    $resRemainingBalance = round(max(0.0, $order->pending_balance !== null ? (float) $order->pending_balance : ($resTotalAmount - $resDownPayment)), 2);
+
                     // Converted reservation delivery: deduct Physical Stock (FIFO), release Reserved Stock,
                     // mark Reservation Completed, log fulfilled Sale, and refresh Forecast.
                     ReservationService::completeConvertedDeliveryOrder($order, auth()->id(), $request->ip());
+
+                    // Automatically notify Admin's Remittance section with complete reservation & payment breakdown
+                    $riderName = auth()->user()?->name ?? 'Rider';
+                    $admins = User::where('role', 'admin')->get();
+                    foreach ($admins as $admin) {
+                        AppNotification::create([
+                            'user_id' => $admin->id,
+                            'title' => 'Reserved Order Delivered — Remittance Confirmation',
+                            'message' => "Reserved order {$linkedReservation->reservation_code} ({$linkedReservation->customer_name}) was delivered by {$riderName}. Total: ₱" . number_format($resTotalAmount, 2) . " | Downpayment: ₱" . number_format($resDownPayment, 2) . " | Remaining Balance: ₱" . number_format($resRemainingBalance, 2) . " | Rider Remittance: ₱" . number_format($collectibleCod, 2) . '.',
+                            'link' => route('admin.remittances.index'),
+                            'is_read' => false,
+                        ]);
+                    }
                 } else {
                     // Standard online delivery order: record sales
                     Sale::create([
@@ -247,6 +520,19 @@ class RiderController extends Controller
                         'total_amount' => $order->total_amount,
                         'sales_date' => $nowManila->toDateString(),
                     ]);
+
+                    // Notify admins that rider confirmed delivery
+                    $riderName = auth()->user()?->name ?? 'Rider';
+                    $admins = User::where('role', 'admin')->get();
+                    foreach ($admins as $admin) {
+                        AppNotification::create([
+                            'user_id' => $admin->id,
+                            'title' => 'Order Delivered by Rider',
+                            'message' => "{$riderName} confirmed delivery for Order {$order->order_number}. Status is now Delivered.",
+                            'link' => route('admin.orders.show', $order->id),
+                            'is_read' => false,
+                        ]);
+                    }
                 }
 
                 // Notify customer
@@ -258,10 +544,22 @@ class RiderController extends Controller
                     'is_read' => false,
                 ]);
 
+                $commBase = $order->riderCommissionBaseAmount();
+                $commCalc = RiderCommissionService::calculateOrderCommission($commBase);
+                $riderNameForLog = auth()->user()?->name ?? 'Rider';
+                $collectionMethod = $order->balanceCollectionMethodLabel();
+
                 AuditLog::create([
                     'user_id' => auth()->id(),
                     'action' => 'RIDER_DELIVERY_SUCCESS',
-                    'details' => "Rider completed delivery of Order {$order->order_number}" . ($linkedReservation ? " (Reservation Delivery — Collected COD: ₱" . number_format($collectibleCod, 2) . ")" : ''),
+                    'details' => "Rider completed delivery of Order {$order->order_number}" . ($linkedReservation ? " (Reservation Delivery — Collected Balance via {$collectionMethod}: ₱" . number_format($collectibleCod, 2) . ")" : ''),
+                    'ip_address' => $request->ip(),
+                ]);
+
+                AuditLog::create([
+                    'user_id' => auth()->id(),
+                    'action' => 'RIDER_COMMISSION_EARNED',
+                    'details' => "Rider {$riderNameForLog} earned ₱" . number_format($commCalc['commission_amount'], 2) . " ({$commCalc['tier_label']}) commission for delivered Order {$order->order_number} ({$collectionMethod}, Base: ₱" . number_format($commBase, 2) . ")" . ($linkedReservation ? " [Reservation {$linkedReservation->reservation_code}]" : ''),
                     'ip_address' => $request->ip(),
                 ]);
             } else {
@@ -313,6 +611,16 @@ class RiderController extends Controller
             }
 
             DB::commit();
+
+            if ($newStatus === 'Delivered') {
+                $orderCalc = RiderCommissionService::calculateOrderCommission($order->riderCommissionBaseAmount());
+                $orderCommText = number_format($orderCalc['commission_amount'], 2);
+
+                return redirect()->route('rider.remittance', ['order_id' => $order->id])->with(
+                    'success',
+                    "Order {$order->order_number} marked as Delivered (Commission: ₱{$orderCommText}). Enter the collected amount to complete remittance."
+                );
+            }
 
             return redirect()->route('rider.dashboard')->with('success', "Delivery status updated to {$newStatus}." . ($cancelledAfterArrival ? " Incident reported to administrator." : ""));
 

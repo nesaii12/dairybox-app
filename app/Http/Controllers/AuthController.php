@@ -27,7 +27,7 @@ class AuthController extends Controller
         return view('auth.login');
     }
 
-    public function login(Request $request, OtpService $otpService)
+    public function login(Request $request)
     {
         $credentials = $request->validate([
             'email' => 'required|email',
@@ -44,21 +44,6 @@ class AuthController extends Controller
                 return back()->withErrors([
                     'email' => "Your account is temporarily restricted until {$until} due to policy violations.",
                 ])->onlyInput('email');
-            }
-
-            // Check if customer email is not verified yet
-            if ($user->role === 'customer' && !$user->hasVerifiedEmail()) {
-                Auth::logout();
-                session([
-                    'pending_otp_user_id' => $user->id,
-                    'pending_otp_email' => $user->email,
-                ]);
-
-                if ($otpService->canResend($user)) {
-                    $otpService->generateAndSend($user);
-                }
-
-                return redirect()->route('otp.verify')->with('info', 'Please enter your 6-digit verification code to activate your account.');
             }
 
             return $this->redirectBasedOnRole($user);
@@ -418,46 +403,35 @@ class AuthController extends Controller
         ], 422);
     }
 
-    public function register(Request $request, OtpService $otpService, SmsOtpService $smsOtpService)
+    public function register(Request $request, OtpService $otpService)
     {
-        $normalizedPhone = $smsOtpService->normalizePhone((string) $request->input('phone', ''));
+        $rawPhone = trim((string) $request->input('phone', ''));
         $normalizedEmail = $otpService->normalizeEmail((string) $request->input('email', ''));
         $request->merge([
-            'phone' => $normalizedPhone,
+            'phone' => $rawPhone,
             'email' => $normalizedEmail,
         ]);
 
         $validator = Validator::make($request->all(), [
             'name'     => 'required|string|max:255',
-            'email'    => 'required|string|email|max:255|unique:users',
+            'email'    => 'required|string|email|max:255|unique:users,email',
             'password' => ['required', 'string', 'confirmed', Password::defaults()],
             'phone'    => ['required', 'string', 'regex:/^09\d{9}$/', 'unique:users,phone'],
         ], [
-            'phone.regex'  => 'Please enter a valid 11-digit Philippine mobile number starting with 09.',
+            'email.unique' => 'This email address is already registered. Please log in or use a different email.',
+            'phone.regex'  => 'Invalid number',
             'phone.unique' => 'This phone number is already registered. Please use a different phone number.',
         ]);
-
-        $isEmailVerified = $otpService->isRegistrationEmailVerified($normalizedEmail);
-
-        if (!$isEmailVerified && $request->filled('email_otp')) {
-            $isEmailVerified = $otpService->verifyRegistrationEmail($normalizedEmail, (string) $request->input('email_otp'));
-        }
-
-        $validator->after(function ($validator) use ($isEmailVerified) {
-            if (!$isEmailVerified) {
-                $validator->errors()->add('email', 'Please verify your email address with the 6-digit code sent to your Gmail before creating your account.');
-            }
-        });
 
         if ($validator->fails()) {
             return back()->withErrors($validator)->withInput();
         }
 
         $user = User::create([
-            'name' => $request->name,
+            'name' => trim((string) $request->name),
             'email' => $normalizedEmail,
             'password' => Hash::make($request->password),
-            'phone' => $normalizedPhone,
+            'phone' => $rawPhone,
             'role' => 'customer',
             'status' => 'active',
         ]);
@@ -466,12 +440,10 @@ class AuthController extends Controller
             'email_verified_at' => now(),
         ])->save();
 
-        $otpService->clearRegistrationEmailVerified($normalizedEmail);
-
         Auth::login($user);
         $request->session()->regenerate();
 
-        return redirect()->route('customer.catalog')->with('success', 'Email verified and account created successfully! Welcome to DairyBox.');
+        return redirect()->route('customer.catalog')->with('success', 'Account created successfully! Welcome to DairyBox.');
     }
 
     /**

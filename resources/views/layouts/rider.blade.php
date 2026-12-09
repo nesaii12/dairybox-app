@@ -24,22 +24,14 @@
     <style>
         body {
             font-family: 'Outfit', sans-serif;
-            background: radial-gradient(circle at top, #fafaf9 0%, #f1f5f9 100%);
+            background-color: #f8fafc;
         }
         /* Mobile touch optimization */
         button, a {
             touch-action: manipulation;
         }
-        /* Hide scrollbars for device mockups */
-        .no-scrollbar::-webkit-scrollbar {
-            display: none;
-        }
-        .no-scrollbar {
-            -ms-overflow-style: none;  /* IE and Edge */
-            scrollbar-width: none;  /* Firefox */
-        }
 
-        /* Premium Separated Pagination Styles */
+        /* Clean Separated Pagination Styles */
         nav[role="navigation"] {
             display: flex !important;
             align-items: center !important;
@@ -53,7 +45,6 @@
             align-items: center !important;
             justify-content: space-between !important;
         }
-        /* Convert merged container to modern gap-separated flex layout */
         nav[role="navigation"] .shadow-sm {
             box-shadow: none !important;
             border: none !important;
@@ -63,8 +54,7 @@
             border-radius: 0 !important;
             overflow: visible !important;
         }
-        /* Style individual buttons */
-        nav[role="navigation"] a, 
+        nav[role="navigation"] a,
         nav[role="navigation"] span[aria-current="page"] > span,
         nav[role="navigation"] span[aria-current="page"] > a,
         nav[role="navigation"] span[aria-disabled="true"] > span {
@@ -76,46 +66,36 @@
             padding: 0 10px !important;
             font-size: 0.8rem !important;
             font-weight: 600 !important;
-            color: #356bb6ff !important; /* slate-600 */
+            color: #334155 !important;
             background-color: #ffffff !important;
             border: 1px solid #e2e8f0 !important;
-            border-radius: 8px !important; /* rounded-lg */
+            border-radius: 8px !important;
             transition: all 0.2s ease-in-out !important;
             text-decoration: none !important;
             cursor: pointer !important;
-            box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05) !important;
         }
-        /* Standardize SVG sizes inside carets */
         nav[role="navigation"] a svg,
         nav[role="navigation"] span svg {
             width: 14px !important;
             height: 14px !important;
             display: block !important;
         }
-        /* Hover states */
         nav[role="navigation"] a:hover {
             background-color: #f8fafc !important;
             border-color: #cbd5e1 !important;
-            color: #0ea5e9 !important; /* sky-500 */
-            transform: translateY(-1px) !important;
-            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03) !important;
+            color: #0284c7 !important;
         }
-        /* Active page state */
         nav[role="navigation"] span[aria-current="page"] > span {
-            background-color: #0ea5e9 !important; /* sky-500 */
-            border-color: #0ea5e9 !important;
+            background-color: #0284c7 !important;
+            border-color: #0284c7 !important;
             color: #ffffff !important;
             font-weight: 700 !important;
-            box-shadow: 0 4px 12px -2px rgba(8, 14, 120, 0.87) !important;
         }
-        /* Disabled state */
         nav[role="navigation"] span[aria-disabled="true"] > span {
             color: #cbd5e1 !important;
             cursor: not-allowed !important;
             background-color: #f8fafc !important;
             border-color: #f1f5f9 !important;
-            box-shadow: none !important;
-            transform: none !important;
         }
     </style>
     <!-- SweetAlert2 -->
@@ -123,71 +103,58 @@
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     @yield('styles')
 </head>
-<body class="min-h-[100dvh] flex flex-col items-center justify-center p-0 md:p-4 lg:p-6 text-slate-800 antialiased overflow-x-hidden md:overflow-y-auto bg-slate-100/70">
+<body class="min-h-[100dvh] bg-slate-50 text-slate-800 antialiased overflow-x-hidden">
 
-    <!-- Smartphone Device Container Mockup (Fits beautifully centered on desktop, natively full-screen on mobile) -->
-    <div class="w-full h-[100dvh] md:h-[min(820px,calc(100dvh-2rem))] md:w-[380px] md:rounded-[44px] md:border-[10px] md:border-slate-800 md:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.15)] md:ring-1 md:ring-slate-300/40 md:relative md:flex md:flex-col overflow-hidden bg-white shrink-0 my-auto">
-        
-        <!-- Simulated Hardware notch/Status bar (Desktop only) -->
-        <div class="hidden md:flex bg-slate-50 h-7 px-6 items-center justify-between text-[10px] text-slate-500 select-none z-50 sticky top-0 border-b border-slate-100">
-            <span class="font-semibold">09:41</span>
-            <div class="w-24 h-4 bg-slate-50 rounded-b-2xl absolute left-1/2 -translate-x-1/2 top-0 border-x border-b border-slate-100"></div>
-            <div class="flex items-center space-x-1.5">
-                <i class="bi bi-reception-4 text-[9px]"></i>
-                <i class="bi bi-wifi text-[10px]"></i>
-                <i class="bi bi-battery-full text-slate-700 text-sm"></i>
-            </div>
-        </div>
+    <!-- Clean Mobile-First Rider Shell -->
+    <div class="w-full max-w-2xl mx-auto min-h-[100dvh] flex flex-col bg-slate-50 md:border-x md:border-slate-200/80 md:bg-white md:shadow-xs relative">
 
-        <!-- Header -->
-        <header class="bg-white/95 backdrop-blur-md border-b border-slate-100 px-4 py-3 flex items-center justify-between sticky top-0 z-40 shadow-xs relative">
-            <div class="flex items-center space-x-2.5">
-                <div class="w-8 h-8 rounded-xl bg-sky-50 flex items-center justify-center p-1 border border-sky-100 shadow-xs flex-shrink-0">
+        <!-- Sticky Top Header -->
+        <header class="bg-white/90 backdrop-blur-md border-b border-slate-200/70 px-4 sm:px-5 py-3 flex items-center justify-between sticky top-0 z-40 shadow-[0_1px_10px_-4px_rgba(15,23,42,0.06)]">
+            <a href="{{ route('rider.dashboard') }}" class="flex items-center space-x-2.5 min-w-0">
+                <div class="w-9 h-9 rounded-xl bg-sky-50 flex items-center justify-center p-1.5 border border-sky-100 shrink-0">
                     <img src="{{ asset('images/dairybox-icon.png') }}" alt="DairyBox" class="w-full h-full object-contain">
                 </div>
-                <div>
-                    <span class="text-sm font-black tracking-tight text-slate-900 leading-none">Dairy<span class="text-[#0ea5e9]">Box</span></span>
-                    <span class="text-[9px] bg-sky-50 text-sky-700 border border-sky-200 px-1.5 py-0.5 rounded ml-1 font-bold uppercase tracking-wider">Rider</span>
+                <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                        <span class="text-base font-extrabold tracking-tight text-slate-900 leading-none">Dairy<span class="text-sky-600">Box</span></span>
+                        <span class="text-[11px] bg-sky-50 text-sky-700 border border-sky-200 px-1.5 py-0.5 rounded-md font-bold">Rider</span>
+                    </div>
+                    <p class="text-xs text-slate-500 truncate mt-0.5">{{ auth()->user()->name }}</p>
                 </div>
-            </div>
-            
+            </a>
+
             @php
                 $riderNotifCount = auth()->check() ? \App\Models\AppNotification::where('user_id', auth()->id())->where('is_read', false)->count() : 0;
                 $riderNotifications = auth()->check() ? \App\Models\AppNotification::where('user_id', auth()->id())->latest()->take(20)->get() : collect();
             @endphp
-            
-            <div class="flex items-center space-x-2.5">
+
+            <div class="flex items-center gap-2 shrink-0">
                 <!-- Rider Notifications Bell Button -->
-                <button id="riderNotifBellBtn" type="button" class="relative p-1.5 text-slate-500 hover:text-sky-600 hover:bg-sky-50 rounded-xl transition-all cursor-pointer focus:outline-none" title="Notifications">
+                <button id="riderNotifBellBtn" type="button" class="relative inline-flex items-center justify-center w-10 h-10 text-slate-600 hover:text-sky-700 hover:bg-sky-50 rounded-xl border border-slate-200/80 bg-white transition cursor-pointer focus:outline-none" title="Notifications" aria-label="Notifications">
                     <i class="bi bi-bell text-lg"></i>
                     @if($riderNotifCount > 0)
-                        <span class="absolute top-0.5 right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[9px] font-bold text-white ring-2 ring-white animate-pulse">
+                        <span class="absolute -top-1 -right-1 flex min-w-[18px] h-[18px] px-1 items-center justify-center rounded-full bg-rose-600 text-[10px] font-bold text-white ring-2 ring-white">
                             {{ $riderNotifCount }}
                         </span>
                     @endif
                 </button>
 
-                <div class="text-right">
-                    <p class="text-[10px] font-bold text-slate-900 leading-none">{{ auth()->user()->name }}</p>
-                    <p class="text-[8px] text-emerald-600 mt-0.5 flex items-center justify-end font-semibold">
-                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1 animate-pulse"></span> Active
-                    </p>
-                </div>
                 <form action="{{ route('logout') }}" method="POST" class="inline" onsubmit="return confirm('Are you sure you want to sign out?')">
                     @csrf
-                    <button type="submit" class="p-1.5 text-slate-400 hover:text-rose-500 rounded-xl hover:bg-rose-50 transition-all cursor-pointer" title="Logout">
-                        <i class="bi bi-power text-sm"></i>
+                    <button type="submit" class="inline-flex items-center gap-1.5 h-10 px-3 text-xs font-semibold text-slate-600 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200/80 hover:border-rose-200 rounded-xl transition cursor-pointer" title="Sign Out">
+                        <i class="bi bi-box-arrow-right text-sm"></i>
+                        <span class="hidden sm:inline">Sign Out</span>
                     </button>
                 </form>
             </div>
 
-            <!-- Rider Notifications Modal (Positioned cleanly across the phone frame) -->
-            <div id="riderNotifModal" class="absolute left-3 right-3 top-full mt-2 bg-white rounded-2xl border border-slate-200/90 shadow-2xl overflow-hidden hidden z-50 flex flex-col transition-all">
-                <div class="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
-                    <div class="flex items-center space-x-2">
-                        <h4 class="text-xs font-bold text-slate-900">Notifications</h4>
+            <!-- Rider Notifications Dropdown -->
+            <div id="riderNotifModal" class="absolute left-3 right-3 sm:left-auto sm:right-5 sm:w-96 top-full mt-2 bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden hidden z-50 flex flex-col">
+                <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+                    <div class="flex items-center gap-2">
+                        <h4 class="text-sm font-bold text-slate-900">Notifications</h4>
                         @if($riderNotifCount > 0)
-                            <span class="text-[9px] font-bold bg-sky-50 text-sky-700 px-2 py-0.5 rounded-full border border-sky-100">
+                            <span class="text-xs font-semibold bg-sky-50 text-sky-700 px-2 py-0.5 rounded-full border border-sky-200">
                                 {{ $riderNotifCount }} new
                             </span>
                         @endif
@@ -195,52 +162,42 @@
                     @if($riderNotifCount > 0)
                         <form action="{{ route('rider.notifications.readAll') }}" method="POST" class="inline">
                             @csrf
-                            <button type="submit" class="text-[10px] font-bold text-sky-600 hover:text-sky-700 bg-sky-50 hover:bg-sky-100 px-2 py-0.5 rounded-lg transition-all cursor-pointer">
+                            <button type="submit" class="text-xs font-semibold text-sky-700 hover:text-sky-800 bg-sky-50 hover:bg-sky-100 px-2.5 py-1 rounded-lg transition cursor-pointer">
                                 Mark all read
                             </button>
                         </form>
                     @endif
                 </div>
 
-                <div class="overflow-y-auto divide-y divide-slate-100 max-h-[340px]">
+                <div class="overflow-y-auto divide-y divide-slate-100 max-h-[360px]">
                     @forelse($riderNotifications as $notif)
-                        <div class="group relative p-3 flex items-start justify-between gap-2.5 transition-all hover:bg-sky-50/40 {{ !$notif->is_read ? 'bg-sky-50/20' : '' }}">
-                            <a href="{{ route('notifications.readAndRedirect', $notif->id) }}" class="flex space-x-2.5 flex-1 min-w-0 block">
-                                <div class="mt-0.5 flex-shrink-0">
-                                    @if(!$notif->is_read)
-                                        <span class="block w-2 h-2 rounded-full bg-sky-500 ring-4 ring-sky-100"></span>
-                                    @else
-                                        <span class="block w-2 h-2 rounded-full bg-slate-200"></span>
-                                    @endif
+                        <div class="group relative p-3.5 flex items-start justify-between gap-2.5 transition hover:bg-slate-50 {{ !$notif->is_read ? 'bg-sky-50/40' : '' }}">
+                            <a href="{{ route('notifications.readAndRedirect', $notif->id) }}" class="flex gap-2.5 flex-1 min-w-0">
+                                <div class="mt-1.5 shrink-0">
+                                    <span class="block w-2 h-2 rounded-full {{ !$notif->is_read ? 'bg-sky-600' : 'bg-slate-300' }}"></span>
                                 </div>
                                 <div class="flex-1 min-w-0">
-                                    <div class="flex items-center justify-between">
-                                        <h5 class="text-[11px] font-bold {{ !$notif->is_read ? 'text-slate-900 group-hover:text-sky-600' : 'text-slate-700 group-hover:text-sky-600' }} transition-colors truncate">
-                                            {{ $notif->title }}
-                                        </h5>
-                                        <i class="bi bi-arrow-right text-[9px] text-slate-300 group-hover:text-sky-600 group-hover:translate-x-0.5 transition-all ml-1 flex-shrink-0"></i>
-                                    </div>
-                                    <p class="text-[10px] text-slate-500 mt-0.5 leading-snug break-words">{{ $notif->message }}</p>
-                                    <div class="flex items-center justify-between mt-1">
-                                        <span class="block text-[8px] text-slate-400 font-medium">{{ $notif->created_at->diffForHumans() }}</span>
-                                        <span class="text-[8px] font-semibold text-sky-600 opacity-0 group-hover:opacity-100 transition-opacity">View details &rarr;</span>
-                                    </div>
+                                    <h5 class="text-xs font-bold {{ !$notif->is_read ? 'text-slate-900' : 'text-slate-700' }} group-hover:text-sky-700 truncate">
+                                        {{ $notif->title }}
+                                    </h5>
+                                    <p class="text-xs text-slate-600 mt-0.5 leading-snug break-words">{{ $notif->message }}</p>
+                                    <span class="block text-[11px] text-slate-400 mt-1">{{ $notif->created_at->diffForHumans() }}</span>
                                 </div>
                             </a>
 
                             @if(!$notif->is_read)
-                                <form action="{{ route('rider.notifications.read', $notif->id) }}" method="POST" class="flex-shrink-0 z-10" onclick="event.stopPropagation();">
+                                <form action="{{ route('rider.notifications.read', $notif->id) }}" method="POST" class="shrink-0 z-10" onclick="event.stopPropagation();">
                                     @csrf
-                                    <button type="submit" class="p-1 px-1.5 border border-slate-200 rounded-lg text-[8px] font-bold text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 transition-all shadow-2xs cursor-pointer" title="Mark read">
+                                    <button type="submit" class="px-2 py-1 border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 transition cursor-pointer" title="Mark as read">
                                         Read
                                     </button>
                                 </form>
                             @endif
                         </div>
                     @empty
-                        <div class="py-8 text-center text-slate-400 text-xs">
-                            <i class="bi bi-bell-slash text-2xl text-slate-200 mb-1 block"></i>
-                            <span>No new notifications.</span>
+                        <div class="py-8 text-center text-slate-500 text-xs">
+                            <i class="bi bi-bell-slash text-2xl text-slate-300 mb-1.5 block"></i>
+                            <span>No notifications yet.</span>
                         </div>
                     @endforelse
                 </div>
@@ -248,26 +205,26 @@
         </header>
 
         <!-- Main Content Area -->
-        <main class="flex-grow p-4 overflow-y-auto no-scrollbar pb-24 bg-slate-50/60 relative">
+        <main class="flex-grow px-4 sm:px-5 pt-5 pb-24 db-canvas relative db-page-enter">
             <!-- Live Floating Notification Toast for Rider -->
             <div id="riderLiveToast" class="fixed top-3 left-4 right-4 z-[9999] pointer-events-none flex flex-col items-center transition-all duration-300 transform -translate-y-24 opacity-0">
-                <div class="pointer-events-auto bg-slate-900 text-white rounded-2xl p-3.5 shadow-2xl border border-slate-700/60 flex items-start space-x-3 w-full max-w-sm">
-                    <div class="w-8 h-8 rounded-xl bg-sky-500 text-white flex items-center justify-center text-base shrink-0 shadow-sm">
+                <div class="pointer-events-auto bg-slate-900 text-white rounded-2xl p-3.5 shadow-2xl border border-slate-700/60 flex items-start space-x-3 w-full max-w-md">
+                    <div class="w-8 h-8 rounded-xl bg-sky-500 text-white flex items-center justify-center text-base shrink-0">
                         <i class="bi bi-bell-fill"></i>
                     </div>
                     <div class="flex-1 min-w-0">
-                        <div class="flex items-center justify-between">
+                        <div class="flex items-center justify-between gap-2">
                             <span id="riderToastTitle" class="text-xs font-bold text-sky-400 block truncate">New Notification</span>
-                            <span id="riderToastTime" class="text-[9px] text-slate-400 font-medium">Just now</span>
+                            <span id="riderToastTime" class="text-[11px] text-slate-400 shrink-0">Just now</span>
                         </div>
-                        <p id="riderToastMessage" class="text-[11px] text-slate-200 mt-0.5 leading-snug line-clamp-2">Message details...</p>
-                        <div class="mt-2 flex items-center gap-2">
-                            <a id="riderToastLink" href="{{ route('rider.dashboard') }}" class="inline-flex items-center text-[10px] font-bold text-sky-400 hover:text-sky-300 underline">
-                                View Dashboard &rarr;
+                        <p id="riderToastMessage" class="text-xs text-slate-200 mt-0.5 leading-snug line-clamp-2"></p>
+                        <div class="mt-2">
+                            <a id="riderToastLink" href="{{ route('rider.dashboard') }}" class="inline-flex items-center text-xs font-semibold text-sky-400 hover:text-sky-300 underline">
+                                Open Deliveries &rarr;
                             </a>
                         </div>
                     </div>
-                    <button type="button" onclick="dismissRiderToast()" class="text-slate-400 hover:text-white p-1 rounded-lg shrink-0 cursor-pointer">
+                    <button type="button" onclick="dismissRiderToast()" class="text-slate-400 hover:text-white p-1 rounded-lg shrink-0 cursor-pointer" aria-label="Dismiss notification">
                         <i class="bi bi-x-lg text-xs"></i>
                     </button>
                 </div>
@@ -279,9 +236,9 @@
                 document.addEventListener('DOMContentLoaded', () => {
                     Swal.fire({
                         icon: 'success',
-                        title: 'Success!',
+                        title: 'Updated',
                         text: @js(session('success')),
-                        timer: 2500,
+                        timer: 2800,
                         timerProgressBar: true,
                         showConfirmButton: false,
                         customClass: {
@@ -297,9 +254,9 @@
                 document.addEventListener('DOMContentLoaded', () => {
                     Swal.fire({
                         icon: 'error',
-                        title: 'Error!',
+                        title: 'Unable to Complete Action',
                         text: @js(session('error')),
-                        timer: 3000,
+                        timer: 3200,
                         timerProgressBar: true,
                         showConfirmButton: false,
                         customClass: {
@@ -313,137 +270,116 @@
             @yield('content')
         </main>
 
-        <!-- Mobile Bottom Tab Navigation -->
-        <nav class="absolute bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-slate-100 px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center justify-around z-40 shadow-[0_-8px_24px_rgba(0,0,0,0.03)] md:rounded-b-[36px]">
-            <a href="{{ route('rider.dashboard') }}" class="flex flex-col items-center py-1 px-4 rounded-2xl transition-all {{ request()->routeIs('rider.dashboard') ? 'text-sky-600 font-extrabold bg-sky-50/70 scale-102' : 'text-slate-400 hover:text-slate-600 font-medium' }}">
-                <i class="bi bi-box-seam text-lg leading-none mb-1"></i>
-                <span class="text-[10px] tracking-tight">Active Queue</span>
+        <!-- Fixed Bottom Navigation Bar -->
+        <nav aria-label="Rider Navigation" class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-2xl bg-white/95 backdrop-blur-md border-t border-slate-200/90 md:border-x px-4 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-3 gap-2 z-40">
+            <a href="{{ route('rider.dashboard') }}" class="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition {{ request()->routeIs('rider.dashboard') || request()->routeIs('rider.orders.show') ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100' }}">
+                <i class="bi bi-truck text-base"></i>
+                <span>Deliveries</span>
             </a>
-            <a href="{{ route('rider.history') }}" class="flex flex-col items-center py-1 px-4 rounded-2xl transition-all {{ request()->routeIs('rider.history') ? 'text-sky-600 font-extrabold bg-sky-50/70 scale-102' : 'text-slate-400 hover:text-slate-600 font-medium' }}">
-                <i class="bi bi-clock-history text-lg leading-none mb-1"></i>
-                <span class="text-[10px] tracking-tight">History Log</span>
+            <a href="{{ route('rider.remittance') }}" class="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition {{ request()->routeIs('rider.remittance') ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100' }}">
+                <i class="bi bi-cash-coin text-base"></i>
+                <span>Remittance</span>
+            </a>
+            <a href="{{ route('rider.history') }}" class="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition {{ request()->routeIs('rider.history') ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100' }}">
+                <i class="bi bi-clock-history text-base"></i>
+                <span>History</span>
             </a>
         </nav>
     </div>
 
     <!-- Reusable Rider Customer Details Modal -->
-    <div id="riderCustomerDetailsModal" class="fixed inset-0 z-50 flex items-center justify-center p-3.5 bg-slate-900/60 backdrop-blur-xs hidden transition-all">
-        <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl border border-slate-100 flex flex-col max-h-[90vh] overflow-hidden" onclick="event.stopPropagation()">
+    <div id="riderCustomerDetailsModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs hidden transition-all">
+        <div class="bg-white w-full max-w-md rounded-2xl p-5 shadow-2xl border border-slate-200 flex flex-col max-h-[90vh] overflow-hidden" onclick="event.stopPropagation()">
             <!-- Modal Header -->
-            <div class="flex items-center justify-between pb-3.5 border-b border-slate-100 flex-shrink-0">
-                <div class="flex items-center space-x-2">
-                    <div class="w-8 h-8 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center font-bold text-sm border border-sky-100">
-                        <i class="bi bi-person-lines-fill"></i>
-                    </div>
-                    <div>
-                        <h3 class="text-xs font-bold text-slate-900 leading-tight">Customer Details</h3>
-                        <p class="text-[9px] text-slate-400 font-mono" id="modalCustomerOrderRef">ORDER REF</p>
-                    </div>
+            <div class="flex items-center justify-between pb-3.5 border-b border-slate-100 shrink-0">
+                <div>
+                    <h3 class="text-base font-bold text-slate-900 leading-tight">Order & Customer Details</h3>
+                    <p class="text-xs text-slate-500 font-mono mt-0.5" id="modalCustomerOrderRef"></p>
                 </div>
-                <button type="button" onclick="closeCustomerDetailsModal()" class="text-slate-400 hover:text-slate-600 p-1.5 rounded-xl hover:bg-slate-50 transition cursor-pointer">
-                    <i class="bi bi-x-lg text-xs"></i>
+                <button type="button" onclick="closeCustomerDetailsModal()" class="text-slate-400 hover:text-slate-700 p-1.5 rounded-xl hover:bg-slate-100 transition cursor-pointer" aria-label="Close">
+                    <i class="bi bi-x-lg text-sm"></i>
                 </button>
             </div>
 
             <!-- Scrollable Modal Body -->
-            <div class="overflow-y-auto no-scrollbar py-3.5 space-y-4 flex-1">
-                <!-- Customer Identity Card -->
-                <div class="p-3.5 bg-slate-50 rounded-2xl border border-slate-100/80">
-                    <div class="flex items-center space-x-3 mb-3">
-                        <div id="modalCustomerAvatar" class="w-11 h-11 rounded-2xl bg-gradient-to-tr from-sky-500 to-sky-400 text-white font-bold flex items-center justify-center text-sm shadow-sm flex-shrink-0 uppercase">
-                            <!-- Initials or Image -->
-                        </div>
+            <div class="overflow-y-auto py-4 space-y-4 flex-1">
+                <!-- Customer Identity -->
+                <div class="p-3.5 bg-slate-50 rounded-xl border border-slate-200/70">
+                    <div class="flex items-center gap-3 mb-3">
+                        <div id="modalCustomerAvatar" class="w-11 h-11 rounded-xl bg-sky-600 text-white font-bold flex items-center justify-center text-base shrink-0 uppercase"></div>
                         <div class="flex-1 min-w-0">
-                            <div class="flex items-center space-x-1.5">
-                                <h4 id="modalCustomerName" class="text-xs font-bold text-slate-900 truncate">Customer Name</h4>
-                                <span class="text-[8px] font-bold bg-sky-100/80 text-sky-700 px-1.5 py-0.25 rounded border border-sky-200/50">Client</span>
-                            </div>
-                            <p id="modalCustomerEmail" class="text-[10px] text-slate-500 truncate mt-0.5">customer@email.com</p>
+                            <h4 id="modalCustomerName" class="text-sm font-bold text-slate-900 truncate"></h4>
+                            <p id="modalCustomerEmail" class="text-xs text-slate-500 truncate mt-0.5"></p>
                         </div>
                     </div>
 
-                    <!-- Trust Metrics: Member Since & Orders Completed -->
-                    <div class="grid grid-cols-2 gap-2 pt-2.5 border-t border-slate-200/60 text-center">
-                        <div class="bg-white p-2 rounded-xl border border-slate-100 shadow-2xs">
-                            <span class="block text-[8px] font-bold text-slate-400 uppercase tracking-wider">Client Since</span>
-                            <span id="modalCustomerSince" class="text-[11px] font-bold text-slate-700 mt-0.5 block">--</span>
+                    <div class="grid grid-cols-2 gap-2 pt-2.5 border-t border-slate-200/70 text-center">
+                        <div class="bg-white p-2 rounded-lg border border-slate-100">
+                            <span class="block text-[11px] font-medium text-slate-500">Member Since</span>
+                            <span id="modalCustomerSince" class="text-xs font-bold text-slate-800 mt-0.5 block"></span>
                         </div>
-                        <div class="bg-white p-2 rounded-xl border border-slate-100 shadow-2xs">
-                            <span class="block text-[8px] font-bold text-slate-400 uppercase tracking-wider">Completed Orders</span>
-                            <span id="modalCustomerOrderCount" class="text-[11px] font-bold text-emerald-600 mt-0.5 block">--</span>
+                        <div class="bg-white p-2 rounded-lg border border-slate-100">
+                            <span class="block text-[11px] font-medium text-slate-500">Completed Orders</span>
+                            <span id="modalCustomerOrderCount" class="text-xs font-bold text-emerald-700 mt-0.5 block"></span>
                         </div>
                     </div>
                 </div>
 
-                <!-- Direct Contact Actions (Call, SMS, Email) -->
+                <!-- Contact Actions -->
                 <div>
-                    <span class="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-2">Direct Contact Actions</span>
-                    <div class="grid grid-cols-3 gap-2">
-                        <a id="modalActionCall" href="#" class="flex flex-col items-center justify-center p-2.5 bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-200/80 rounded-2xl text-emerald-700 transition active:scale-95 shadow-2xs">
-                            <i class="bi bi-telephone-fill text-sm mb-1 text-emerald-600"></i>
-                            <span class="text-[9px] font-bold">Call</span>
-                        </a>
-                        <a id="modalActionSms" href="#" class="flex flex-col items-center justify-center p-2.5 bg-sky-50 hover:bg-sky-100/80 border border-sky-200/80 rounded-2xl text-sky-700 transition active:scale-95 shadow-2xs">
-                            <i class="bi bi-chat-dots-fill text-sm mb-1 text-sky-600"></i>
-                            <span class="text-[9px] font-bold">SMS Text</span>
-                        </a>
-                        <a id="modalActionEmail" href="#" class="flex flex-col items-center justify-center p-2.5 bg-indigo-50 hover:bg-indigo-100/80 border border-indigo-200/80 rounded-2xl text-indigo-700 transition active:scale-95 shadow-2xs">
-                            <i class="bi bi-envelope-fill text-sm mb-1 text-indigo-600"></i>
-                            <span class="text-[9px] font-bold">Email</span>
-                        </a>
-                    </div>
-                    <div class="mt-2 text-center">
-                        <span id="modalCustomerPhoneText" class="text-[10px] font-semibold text-slate-600 select-all font-mono">--</span>
-                    </div>
+                    <span class="block text-xs font-bold text-slate-700 mb-2">Contact Customer</span>
+                    <a id="modalActionEmail" href="#" class="w-full flex items-center justify-center gap-2 p-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-slate-700 transition">
+                        <i class="bi bi-envelope-fill text-sm"></i>
+                        <span class="text-xs font-semibold">Email</span>
+                    </a>
+                    <p id="modalCustomerPhoneText" class="mt-2 text-center text-xs font-medium text-slate-600 select-all font-mono"></p>
                 </div>
 
-                <!-- Delivery Destination & Map Navigation -->
-                <div class="p-3 bg-slate-50 rounded-2xl border border-slate-100/80 space-y-2">
-                    <div class="flex items-center justify-between">
-                        <span class="text-[8px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
-                            <i class="bi bi-geo-alt-fill text-sky-500"></i> Destination Address
+                <!-- Delivery Address & Schedule -->
+                <div class="p-3.5 bg-slate-50 rounded-xl border border-slate-200/70 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                            <i class="bi bi-geo-alt-fill text-sky-600"></i> Delivery Address
                         </span>
-                        <a id="modalActionMap" href="#" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[9px] font-bold text-sky-600 hover:text-sky-700 hover:underline">
+                        <a id="modalActionMap" href="#" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline">
                             <span>Open Maps</span>
-                            <i class="bi bi-box-arrow-up-right text-[8px]"></i>
+                            <i class="bi bi-box-arrow-up-right text-[10px]"></i>
                         </a>
                     </div>
-                    <p id="modalCustomerAddress" class="text-[11px] font-semibold text-slate-800 leading-relaxed break-words">--</p>
-                    <div class="pt-2 border-t border-slate-200/60 flex items-center justify-between text-[10px] text-slate-500">
-                        <span class="flex items-center gap-1"><i class="bi bi-calendar-event"></i> Schedule:</span>
-                        <span id="modalCustomerSchedule" class="font-bold text-slate-700">--</span>
+                    <p id="modalCustomerAddress" class="text-xs font-semibold text-slate-800 leading-relaxed break-words"></p>
+                    <div class="pt-2 border-t border-slate-200/70 flex items-center justify-between text-xs text-slate-600">
+                        <span class="flex items-center gap-1.5"><i class="bi bi-calendar-event"></i> Schedule</span>
+                        <span id="modalCustomerSchedule" class="font-semibold text-slate-800"></span>
                     </div>
                 </div>
 
-                <!-- Payment & Collection Badge -->
-                <div id="modalPaymentBox" class="p-3 rounded-2xl border flex items-center justify-between">
+                <!-- Payment Box -->
+                <div id="modalPaymentBox" class="p-3.5 rounded-xl border flex items-center justify-between">
                     <div>
-                        <span id="modalPaymentLabel" class="block text-[8px] font-bold uppercase tracking-wider">Payment Mode</span>
-                        <span id="modalPaymentMethod" class="text-xs font-bold mt-0.5 block">COD</span>
+                        <span id="modalPaymentLabel" class="block text-[11px] font-bold uppercase tracking-wide"></span>
+                        <span id="modalPaymentMethod" class="text-xs font-semibold mt-0.5 block"></span>
                     </div>
                     <div class="text-right">
-                        <span class="block text-[8px] font-bold text-slate-400 uppercase tracking-wider">To Collect</span>
-                        <span id="modalPaymentAmount" class="text-xs font-black">₱0.00</span>
+                        <span class="block text-[11px] font-medium text-slate-500">To Collect</span>
+                        <span id="modalPaymentAmount" class="text-sm font-black"></span>
                     </div>
                 </div>
 
                 <!-- Ordered Items Breakdown -->
                 <div class="space-y-2">
-                    <span class="block text-[9px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
-                        <i class="bi bi-box-seam"></i> Order Package Items
+                    <span class="block text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                        <i class="bi bi-box-seam text-slate-500"></i> Order Items
                     </span>
-                    <div id="modalOrderItemsContainer" class="p-3 bg-slate-50 rounded-2xl border border-slate-100 space-y-1.5 divide-y divide-slate-100">
-                        <!-- Populated dynamically -->
-                    </div>
+                    <div id="modalOrderItemsContainer" class="p-3 bg-slate-50 rounded-xl border border-slate-200/70 space-y-2 divide-y divide-slate-200/60"></div>
                 </div>
             </div>
 
             <!-- Modal Footer -->
-            <div class="pt-3 border-t border-slate-100 flex items-center gap-2 flex-shrink-0">
-                <a id="modalViewFullOrderBtn" href="#" class="flex-1 py-2 px-3 rounded-xl text-[11px] font-bold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 text-center transition cursor-pointer">
-                    Full Order Page &rarr;
+            <div class="pt-3.5 border-t border-slate-100 flex items-center gap-2 shrink-0">
+                <a id="modalViewFullOrderBtn" href="#" class="flex-1 py-2.5 px-3 rounded-xl text-xs font-bold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 text-center transition cursor-pointer">
+                    Open Full Page &rarr;
                 </a>
-                <button type="button" onclick="closeCustomerDetailsModal()" class="flex-1 py-2 px-3 rounded-xl text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition cursor-pointer">
+                <button type="button" onclick="closeCustomerDetailsModal()" class="flex-1 py-2.5 px-3 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition cursor-pointer">
                     Close
                 </button>
             </div>
@@ -565,30 +501,20 @@
             // Phone & Communication Actions
             const phone = customer.phone || '';
             const phoneDisplay = document.getElementById('modalCustomerPhoneText');
-            const callBtn = document.getElementById('modalActionCall');
-            const smsBtn = document.getElementById('modalActionSms');
             const emailBtn = document.getElementById('modalActionEmail');
 
-            if (phone) {
-                phoneDisplay.innerText = `Contact: ${phone}`;
-                callBtn.href = `tel:${phone}`;
-                callBtn.classList.remove('opacity-50', 'pointer-events-none');
-                smsBtn.href = `sms:${phone}`;
-                smsBtn.classList.remove('opacity-50', 'pointer-events-none');
-            } else {
-                phoneDisplay.innerText = 'No contact phone available';
-                callBtn.removeAttribute('href');
-                callBtn.classList.add('opacity-50', 'pointer-events-none');
-                smsBtn.removeAttribute('href');
-                smsBtn.classList.add('opacity-50', 'pointer-events-none');
+            if (phoneDisplay) {
+                phoneDisplay.innerText = phone ? `Contact: ${phone}` : 'No contact phone available';
             }
 
-            if (customer.email) {
-                emailBtn.href = `mailto:${customer.email}`;
-                emailBtn.classList.remove('opacity-50', 'pointer-events-none');
-            } else {
-                emailBtn.removeAttribute('href');
-                emailBtn.classList.add('opacity-50', 'pointer-events-none');
+            if (emailBtn) {
+                if (customer.email) {
+                    emailBtn.href = `mailto:${customer.email}`;
+                    emailBtn.classList.remove('opacity-50', 'pointer-events-none');
+                } else {
+                    emailBtn.removeAttribute('href');
+                    emailBtn.classList.add('opacity-50', 'pointer-events-none');
+                }
             }
 
             // Address & Map
@@ -806,7 +732,7 @@
                 if (count > 0) {
                     if (!badge) {
                         badge = document.createElement('span');
-                        badge.className = 'absolute top-0.5 right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[9px] font-bold text-white ring-2 ring-white animate-pulse';
+                        badge.className = 'absolute -top-1 -right-1 flex min-w-[18px] h-[18px] px-1 items-center justify-center rounded-full bg-rose-600 text-[10px] font-bold text-white ring-2 ring-white';
                         bellBtn.appendChild(badge);
                     }
                     badge.textContent = count;

@@ -192,11 +192,12 @@
                         $createMinExpiry = $createMfgVal ? \Carbon\Carbon::parse($createMfgVal)->addDay()->format('Y-m-d') : '';
                     @endphp
                     <div>
-                        <label for="expiration_date" class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">Expiration Date</label>
+                        <label for="expiration_date" class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">Expiration Date (Auto by Shelf Life)</label>
                         <input type="date" name="expiration_date" id="expiration_date" value="{{ old('expiration_date') }}"
                             @if($createMinExpiry) min="{{ $createMinExpiry }}" @endif
                             oninput="syncCreateDates()" onchange="syncCreateDates()"
                             class="mt-1.5 block w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/10 focus:border-sky-500 text-xs transition-all">
+                        <p id="auto_create_expiry_hint" class="text-[10px] text-emerald-700 font-medium mt-1">Auto-calculated: Yogurt 24d, Milk 27d, Graham Bar &amp; Ice Cream 30d.</p>
                         <p id="create_date_error" class="hidden text-[11px] font-semibold text-rose-600 flex items-center gap-1 mt-1">
                             <i class="bi bi-exclamation-circle-fill"></i>
                             <span id="create_date_error_text">Expiration date must be strictly after the manufacturing date.</span>
@@ -426,6 +427,45 @@
         return true;
     }
 
+    function autoCalculateCreateProductExpiry() {
+        const nameInput = document.getElementById('product_name');
+        const catSelect = document.getElementById('category_id');
+        const mfgInput = document.getElementById('manufacturing_date');
+        const expInput = document.getElementById('expiration_date');
+        const hintEl = document.getElementById('auto_create_expiry_hint');
+        if (!expInput) return;
+
+        const catText = catSelect && catSelect.selectedIndex >= 0 ? catSelect.options[catSelect.selectedIndex].text : '';
+        const combined = ((catText || '') + ' ' + (nameInput ? nameInput.value : '')).toLowerCase();
+
+        let days = null;
+        if (combined.includes('yogurt')) days = 24;
+        else if (combined.includes('graham')) days = 30;
+        else if (combined.includes('ice cream') || combined.includes('ice-cream')) days = 30;
+        else if (combined.includes('milk')) days = 27;
+
+        if (days !== null) {
+            const baseStr = (mfgInput && mfgInput.value) ? mfgInput.value : new Date().toISOString().slice(0, 10);
+            const parts = baseStr.split('-');
+            const dt = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+            dt.setDate(dt.getDate() + days);
+            const y = dt.getFullYear();
+            const m = String(dt.getMonth() + 1).padStart(2, '0');
+            const d = String(dt.getDate()).padStart(2, '0');
+            expInput.value = `${y}-${m}-${d}`;
+            if (hintEl) hintEl.textContent = `Auto-set: +${days} days shelf life from stock-in date.`;
+            syncCreateDates(false);
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const nameEl = document.getElementById('product_name');
+        const catEl = document.getElementById('category_id');
+        if (nameEl) nameEl.addEventListener('input', autoCalculateCreateProductExpiry);
+        if (catEl) catEl.addEventListener('change', autoCalculateCreateProductExpiry);
+        autoCalculateCreateProductExpiry();
+    });
+
     function handleCreateStatusChange(select) {
         const expInput = document.getElementById('expiration_date');
         if (select.value === 'active' && (!expInput || !expInput.value)) {
@@ -513,6 +553,45 @@
         }
         return true;
     }
+
+    function autoCalculateCreateProductExpiry() {
+        const nameInput = document.getElementById('product_name');
+        const catSelect = document.getElementById('category_id');
+        const mfgInput = document.getElementById('manufacturing_date');
+        const expInput = document.getElementById('expiration_date');
+        const hintEl = document.getElementById('auto_create_expiry_hint');
+        if (!expInput) return;
+
+        const catText = catSelect && catSelect.selectedIndex >= 0 ? catSelect.options[catSelect.selectedIndex].text : '';
+        const combined = ((catText || '') + ' ' + (nameInput ? nameInput.value : '')).toLowerCase();
+
+        let days = null;
+        if (combined.includes('yogurt')) days = 24;
+        else if (combined.includes('graham')) days = 30;
+        else if (combined.includes('ice cream') || combined.includes('ice-cream')) days = 30;
+        else if (combined.includes('milk')) days = 27;
+
+        if (days !== null) {
+            const baseStr = (mfgInput && mfgInput.value) ? mfgInput.value : new Date().toISOString().slice(0, 10);
+            const parts = baseStr.split('-');
+            const dt = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+            dt.setDate(dt.getDate() + days);
+            const y = dt.getFullYear();
+            const m = String(dt.getMonth() + 1).padStart(2, '0');
+            const d = String(dt.getDate()).padStart(2, '0');
+            expInput.value = `${y}-${m}-${d}`;
+            if (hintEl) hintEl.textContent = `Auto-set: +${days} days shelf life from stock-in date.`;
+            syncCreateDates(false);
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const nameEl = document.getElementById('product_name');
+        const catEl = document.getElementById('category_id');
+        if (nameEl) nameEl.addEventListener('input', autoCalculateCreateProductExpiry);
+        if (catEl) catEl.addEventListener('change', autoCalculateCreateProductExpiry);
+        autoCalculateCreateProductExpiry();
+    });
 
     document.addEventListener('DOMContentLoaded', () => {
         syncCreateDates(false);

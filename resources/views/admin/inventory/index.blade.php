@@ -1,15 +1,20 @@
 @extends('layouts.admin')
 
-@section('title', 'Inventory Management')
-@section('page_title', 'Inventory Management')
+@section('title', 'Inventory')
+@section('page_title', 'Inventory')
 
 @section('content')
+<div class="mb-6">
+    <h2 class="text-2xl font-extrabold text-slate-900 tracking-tight">Inventory</h2>
+    <p class="text-xs text-slate-500 mt-0.5">Monitor stock levels, active batches, and upcoming expiration dates.</p>
+</div>
+
 <!-- Top Panel: Stock Overview Table -->
-<div class="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden mb-8">
-    <div class="px-6 py-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+<div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden mb-6">
+    <div class="px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-            <h3 class="text-lg font-bold text-slate-950">Stock Overview</h3>
-            <p class="text-xs text-slate-500">View all products with their current stock, manufacture date, and expiry status.</p>
+            <h3 class="text-base font-bold text-slate-950">Stock Overview</h3>
+            <p class="text-xs text-slate-500">Current stock levels, active batches (oldest to newest), and nearest expiry dates.</p>
         </div>
         <!-- Filter + Rows per page -->
         <div class="flex flex-wrap items-center gap-3 self-start sm:self-center">
@@ -23,7 +28,7 @@
                 <a href="{{ request()->fullUrlWithQuery(['filter' => 'near_expiry', 'page' => 1]) }}"
                    class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold transition-all
                           {{ $filter === 'near_expiry' ? 'bg-amber-500 text-white' : 'bg-amber-50 text-amber-700 hover:bg-amber-100' }}">
-                    <i class="bi bi-exclamation-triangle"></i> Near Expiry
+                    <i class="bi bi-exclamation-triangle"></i> Nearest Expiry
                 </a>
                 <a href="{{ request()->fullUrlWithQuery(['filter' => 'expired', 'page' => 1]) }}"
                    class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold transition-all
@@ -51,73 +56,158 @@
     </div>
 
     <div class="overflow-x-auto">
+        @if($filter === 'near_expiry')
+            <table class="min-w-full divide-y divide-slate-100">
+                <thead class="bg-slate-50">
+                    <tr>
+                        <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Product</th>
+                        <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Batch Number</th>
+                        <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Stock Quantity</th>
+                        <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Expiration Date</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 bg-white">
+                    @forelse(($upcomingExpiryBatches ?? collect()) as $expItem)
+                        @php
+                            $daysLeft = (int) $expItem['days_left'];
+                            $urgencyBadge = $daysLeft <= 3
+                                ? 'bg-rose-100 text-rose-700'
+                                : ($daysLeft <= 7
+                                    ? 'bg-amber-100 text-amber-700'
+                                    : 'bg-slate-100 text-slate-600');
+                            $daysText = $daysLeft === 0
+                                ? 'Expires today'
+                                : ($daysLeft === 1 ? '1 day left' : "{$daysLeft} days left");
+                        @endphp
+                        <tr id="product-{{ $expItem['product_id'] }}" class="hover:bg-slate-50/50 transition-colors">
+                            <td class="px-6 py-3.5 whitespace-nowrap">
+                                <div class="flex items-center space-x-3">
+                                    <div class="h-9 w-9 rounded-lg overflow-hidden bg-slate-100 flex items-center justify-center flex-shrink-0 border border-slate-200/60">
+                                        @if(!empty($expItem['image']))
+                                            <img src="{{ asset('storage/' . $expItem['image']) }}" alt="{{ $expItem['product_name'] }}" class="h-full w-full object-cover">
+                                        @else
+                                            <i class="bi bi-image text-slate-400"></i>
+                                        @endif
+                                    </div>
+                                    <div>
+                                        <span class="block text-sm font-bold text-slate-900">{{ $expItem['product_name'] }}</span>
+                                        <span class="block text-[11px] text-slate-500">
+                                            {{ $expItem['category_name'] ?? 'Product' }}@if(!empty($expItem['size'])) &middot; {{ $expItem['size'] }}@endif
+                                        </span>
+                                    </div>
+                                </div>
+                            </td>
+                            <td class="px-6 py-3.5 whitespace-nowrap">
+                                <span class="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200/80 font-mono text-xs font-bold text-slate-800">
+                                    {{ $expItem['batch_number'] }}
+                                </span>
+                            </td>
+                            <td class="px-6 py-3.5 whitespace-nowrap">
+                                <span class="text-sm font-bold {{ $expItem['stock_quantity'] < 10 ? 'text-rose-600' : 'text-slate-900' }} tabular-nums">
+                                    {{ number_format($expItem['stock_quantity']) }} {{ \Illuminate\Support\Str::plural('unit', $expItem['stock_quantity']) }}
+                                </span>
+                            </td>
+                            <td class="px-6 py-3.5 whitespace-nowrap">
+                                <span class="text-sm font-semibold {{ $daysLeft <= 7 ? 'text-amber-700' : 'text-slate-800' }}">
+                                    {{ $expItem['expiration_label'] }}
+                                </span>
+                                <span class="ml-1.5 inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold {{ $urgencyBadge }}">
+                                    {{ $daysText }}
+                                </span>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr>
+                            <td colspan="4" class="px-6 py-12 text-center">
+                                <i class="bi bi-check-circle text-3xl text-emerald-300 mb-2 block"></i>
+                                <p class="text-xs text-slate-500 font-medium">No active batches with upcoming expiration dates.</p>
+                            </td>
+                        </tr>
+                    @endforelse
+                </tbody>
+            </table>
+        @else
         <table class="min-w-full divide-y divide-slate-100">
             <thead class="bg-slate-50">
                 <tr>
                     <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Product</th>
-                    <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Stock Breakdown</th>
-                    <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Manufacture Date</th>
-                    <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Expiry Date</th>
+                    <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Stock</th>
+                    <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Active Batches (Oldest &rarr; Newest)</th>
+                    <th scope="col" class="px-6 py-3 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Nearest Expiry</th>
                 </tr>
             </thead>
             <tbody class="divide-y divide-slate-100 bg-white">
                 @forelse($products as $product)
                 @php
-                    $today        = now()->startOfDay();
-                    $sevenDaysOut = now()->addDays(7)->endOfDay();
+                    $todayCarbon  = now('Asia/Manila')->startOfDay();
+                    $sevenDaysOut = now('Asia/Manila')->addDays(7)->endOfDay();
                     $recentCutoff = now()->subDay();
 
-                    // All active batches (FIFO order)
-                    $activeBatches = $product->inventories->where('remaining_stock', '>', 0)->sortBy('created_at');
-                    $isLowStock    = $product->stock < 10;
-                    $firstBatch    = $activeBatches->first();
+                    // All active batches sorted chronologically (FIFO: oldest stock-in first)
+                    $activeBatches = $product->inventories
+                        ->where('remaining_stock', '>', 0)
+                        ->sortBy(fn($b) => $b->fifoSortKey())
+                        ->values();
+                    $isLowStock = $product->stock < 10;
+                    $firstBatch = $activeBatches->first();
 
                     // Near-expiry: soonest batch expiring within 7 days (from today forward)
-                    $nearExpiryBatch = $activeBatches
+                    $nearExpiryBatches = $activeBatches
                         ->filter(fn($b) => $b->expiration_date &&
-                            \Carbon\Carbon::parse($b->expiration_date)->gte($today) &&
+                            \Carbon\Carbon::parse($b->expiration_date)->gte($todayCarbon) &&
                             \Carbon\Carbon::parse($b->expiration_date)->lte($sevenDaysOut))
                         ->sortBy('expiration_date')
-                        ->first();
+                        ->values();
+                    $nearExpiryBatch = $nearExpiryBatches->first();
 
-                    // Expired: earliest batch that is already past its expiry
-                    $expiredBatch = $activeBatches
+                    // Expired: batches already past expiry
+                    $expiredBatches = $activeBatches
                         ->filter(fn($b) => $b->expiration_date &&
-                            \Carbon\Carbon::parse($b->expiration_date)->lt($today))
+                            \Carbon\Carbon::parse($b->expiration_date)->lt($todayCarbon))
                         ->sortBy('expiration_date')
-                        ->first();
+                        ->values();
+                    $expiredBatch = $expiredBatches->first();
 
-                    // New stock: most recently added genuine stock-in batch (last 24 hours, not near-expiry/expired)
-                    $newBatch = $activeBatches
+                    // New stock: recent genuine stock-in batches (last 24 hours, not near-expiry/expired)
+                    $newBatches = $activeBatches
                         ->filter(fn($b) => $b->stock_in > 0
                             && !str_starts_with((string) $b->remarks, 'Delivery Cancelled/Failed')
                             && $b->created_at >= $recentCutoff
                             && (!$b->expiration_date || \Carbon\Carbon::parse($b->expiration_date)->gt($sevenDaysOut)))
-                        ->sortByDesc('created_at')
-                        ->first();
+                        ->sortBy(fn($b) => $b->fifoSortKey())
+                        ->values();
+                    $newBatch = $newBatches->last();
 
-                    // Pick display batch based on active filter
+                    // Batches to list in the Active Batches column based on active filter
                     if ($filter === 'near_expiry') {
+                        $batchesToDisplay = $nearExpiryBatches->isNotEmpty() ? $nearExpiryBatches : $activeBatches;
                         $displayBatch = $nearExpiryBatch ?? $firstBatch;
                     } elseif ($filter === 'expired') {
+                        $batchesToDisplay = $expiredBatches->isNotEmpty() ? $expiredBatches : $activeBatches;
                         $displayBatch = $expiredBatch ?? $firstBatch;
                     } elseif ($filter === 'new_stock') {
-                        // Show ONLY the new batch for this product
+                        $batchesToDisplay = $newBatches;
                         $displayBatch = $newBatch;
                     } else {
-                        // "All" — FIFO batch order matching date manufactured
-                        $displayBatch = $firstBatch ?? $nearExpiryBatch ?? $newBatch ?? $expiredBatch;
+                        $batchesToDisplay = $activeBatches;
+                        $displayBatch = $activeBatches
+                            ->whereNotNull('expiration_date')
+                            ->sortBy('expiration_date')
+                            ->first() ?? $firstBatch;
                     }
+
+                    $activeBatchCount = $activeBatches->count();
+                    $listedBatchCount = $batchesToDisplay->count();
                 @endphp
                 <tr id="product-{{ $product->id }}"
                     data-record-id="product-{{ $product->id }}"
                     data-record-name="{{ strtolower($product->product_name) }}"
-                    class="hover:bg-slate-50/50 transition-colors record-highlight-target">
+                    class="hover:bg-slate-50/50 transition-colors record-highlight-target align-top">
 
                     <!-- Product Details -->
-                    <td class="px-6 py-4 whitespace-nowrap">
+                    <td class="px-6 py-3.5 whitespace-nowrap">
                         <div class="flex items-center space-x-3">
-                            <div class="h-8 w-8 rounded overflow-hidden bg-slate-100 flex items-center justify-center flex-shrink-0 border border-slate-100">
+                            <div class="h-9 w-9 rounded-lg overflow-hidden bg-slate-100 flex items-center justify-center flex-shrink-0 border border-slate-200/60">
                                 @if($product->image)
                                     <img src="{{ asset('storage/' . $product->image) }}" alt="{{ $product->product_name }}" class="h-full w-full object-cover">
                                 @else
@@ -126,93 +216,108 @@
                             </div>
                             <div>
                                 <span class="block text-sm font-bold text-slate-900">{{ $product->product_name }}</span>
-                                <span class="block text-[10px] text-slate-500">{{ $product->category->category_name }} &bull; Size: {{ $product->size }}</span>
+                                <span class="block text-[11px] text-slate-500">
+                                    {{ $product->category->category_name }} &middot; {{ $product->size }}
+                                    @if($activeBatchCount > 1)
+                                        &middot; <span class="font-semibold text-slate-600">{{ $activeBatchCount }} active batches</span>
+                                    @endif
+                                </span>
                             </div>
                         </div>
                     </td>
 
-                    <!-- Stock Breakdown (Physical / Reserved / Available) -->
-                    <td class="px-6 py-4 whitespace-nowrap">
+                    <!-- Actual Stock Quantity -->
+                    <td class="px-6 py-3.5 whitespace-nowrap">
                         @php
-                            $maxStockLimit = \App\Models\Product::MAX_STOCK_LIMIT;
-                            $displayedStock = ($filter === 'new_stock' && $displayBatch) ? $displayBatch->remaining_stock : $product->stock;
+                            $displayedStock = ($filter === 'new_stock' && $batchesToDisplay->isNotEmpty())
+                                ? (int) $batchesToDisplay->sum('remaining_stock')
+                                : (int) $product->stock;
                             $reservedStock = (int) ($product->reserved_stock ?? 0);
-                            $availableStock = $product->available_stock;
-                            $isOverLimit = $product->stock > $maxStockLimit;
-                            $isAtLimit = $product->stock === $maxStockLimit;
                         @endphp
-                        <span class="text-sm font-bold {{ $displayedStock == 0 ? 'text-slate-400' : ($isLowStock ? 'text-rose-600' : ($isOverLimit ? 'text-amber-700' : 'text-slate-900')) }}">
-                            {{ $displayedStock }} <span class="text-xs font-medium text-slate-400">/ {{ $maxStockLimit }}</span> physical
+                        <span class="text-sm font-bold {{ $displayedStock == 0 ? 'text-slate-400' : ($isLowStock ? 'text-rose-600' : 'text-slate-900') }}">
+                            {{ $displayedStock }}
                         </span>
                         <div class="flex items-center gap-1.5 mt-1 flex-wrap">
-                            <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80">
-                                {{ $availableStock }} available
-                            </span>
-                            @if($reservedStock > 0)
-                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200/80">
-                                    {{ $reservedStock }} reserved
+                            @if($product->stock == 0)
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-500">
+                                    Out of Stock
                                 </span>
-                            @endif
-                            @if($isOverLimit)
-                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                                    Over {{ $maxStockLimit }} Limit
-                                </span>
-                            @elseif($isAtLimit)
-                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
-                                    At Limit
-                                </span>
+                            @else
+                                @if($isLowStock)
+                                    <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-600">
+                                        Low Stock
+                                    </span>
+                                @endif
+                                @if($reservedStock > 0)
+                                    <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700">
+                                        {{ $reservedStock }} reserved
+                                    </span>
+                                @endif
                             @endif
                         </div>
-                        @if($product->stock == 0)
-                            <span class="flex items-center gap-1 mt-1 w-max px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 text-slate-400 border border-slate-200">
-                                <i class="bi bi-dash-circle"></i> Inactive
-                            </span>
-                        @elseif($isLowStock)
-                            <span class="block text-[9px] font-bold text-rose-500 mt-0.5">Needs Replenishing</span>
-                        @endif
                     </td>
 
-                    <!-- Manufacture Date -->
-                    <td class="px-6 py-4 whitespace-nowrap">
-                        @php
-                            $mfgDateRaw = $displayBatch?->manufacturing_date
-                                ?? $activeBatches->whereNotNull('manufacturing_date')->first()?->manufacturing_date
-                                ?? $product->manufacturing_date;
-                            $isNew = $newBatch && $displayBatch && $displayBatch->id === $newBatch->id;
-                        @endphp
-                        @if($mfgDateRaw)
-                            @php
-                                $mfgDate = \Carbon\Carbon::parse($mfgDateRaw);
-                            @endphp
-                            <span class="text-sm font-semibold {{ $isNew ? 'text-emerald-700' : 'text-slate-700' }}">
-                                {{ $mfgDate->format('M d, Y') }}
-                            </span>
-                            @if($isNew)
-                                <span class="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 text-emerald-700">
-                                    <i class="bi bi-box-seam"></i> New
-                                </span>
-                            @endif
-                            @if($displayBatch)
-                                <span class="block text-[10px] text-slate-400">Batch #{{ $displayBatch->id }}</span>
-                            @endif
-                        @elseif($displayBatch)
-                            <span class="text-xs text-slate-400 italic">—</span>
-                            @if($isNew)
-                                <span class="ml-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 text-emerald-700">
-                                    <i class="bi bi-box-seam"></i> New
-                                </span>
+                    <!-- Active Batches List (Oldest -> Newest) -->
+                    <td class="px-6 py-3.5 min-w-[300px]">
+                        @if($listedBatchCount > 0)
+                            <div class="rounded-xl border border-slate-200/80 divide-y divide-slate-100 bg-slate-50/40 overflow-hidden">
+                                @foreach($batchesToDisplay as $batchIdx => $batch)
+                                    @php
+                                        $batchStockInDate = $batch->effectiveStockInDate();
+                                        $batchExpDate = $batch->expiration_date ? \Carbon\Carbon::parse($batch->expiration_date) : null;
+                                        $batchDaysLeft = $batchExpDate ? (int) $todayCarbon->diffInDays($batchExpDate->copy()->startOfDay(), false) : null;
+                                        $batchExpired = $batchDaysLeft !== null && $batchDaysLeft < 0;
+                                        $batchNearExpiry = $batchDaysLeft !== null && !$batchExpired && $batchDaysLeft <= 7;
+                                        $isOldest = $listedBatchCount > 1 && $batchIdx === 0;
+                                        $isNewest = $listedBatchCount > 1 && $batchIdx === $listedBatchCount - 1;
+                                        $isHiddenExtra = $batchIdx >= 3;
+                                    @endphp
+                                    <div class="{{ $isHiddenExtra ? 'hidden extra-batch-row-' . $product->id : '' }} {{ $batchExpired ? 'bg-rose-50/50' : ($batchNearExpiry ? 'bg-amber-50/40' : '') }} px-3 py-2">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <div class="flex items-center gap-1.5 flex-wrap">
+                                                <span class="font-mono text-[11px] font-bold text-slate-800">{{ $batch->displayBatchNumber() }}</span>
+                                                @if($isOldest)
+                                                    <span class="px-1.5 py-0.2 rounded bg-amber-100/90 text-amber-800 text-[9px] font-bold">Oldest</span>
+                                                @elseif($isNewest)
+                                                    <span class="px-1.5 py-0.2 rounded bg-sky-100/90 text-sky-700 text-[9px] font-bold">Newest</span>
+                                                @endif
+                                            </div>
+                                            <span class="text-[11px] font-bold {{ $batchExpired ? 'text-rose-700' : 'text-slate-900' }} shrink-0">
+                                                {{ $batch->remaining_stock }} left
+                                            </span>
+                                        </div>
+                                        <div class="flex items-center gap-x-2.5 flex-wrap mt-0.5 text-[10px] text-slate-500">
+                                            <span>Added {{ $batch->created_at ? $batch->created_at->timezone('Asia/Manila')->format('M d, Y h:i A') : ($batchStockInDate ? $batchStockInDate->format('M d, Y') : '—') }}</span>
+                                            @if($batchExpDate)
+                                                <span class="text-slate-300">&middot;</span>
+                                                <span class="{{ $batchExpired ? 'text-rose-600 font-semibold' : ($batchNearExpiry ? 'text-amber-700 font-semibold' : 'text-slate-500') }}">
+                                                    Exp {{ $batchExpDate->format('M d, Y') }}
+                                                </span>
+                                            @endif
+                                        </div>
+                                    </div>
+                                @endforeach
+                            </div>
+
+                            @if($listedBatchCount > 3)
+                                <button type="button"
+                                        onclick="toggleExtraBatches({{ $product->id }}, this, {{ $listedBatchCount - 3 }})"
+                                        class="mt-1.5 text-[11px] font-semibold text-sky-600 hover:text-sky-800 inline-flex items-center gap-1 cursor-pointer">
+                                    <i class="bi bi-chevron-down text-[10px]"></i>
+                                    <span>Show {{ $listedBatchCount - 3 }} more {{ \Illuminate\Support\Str::plural('batch', $listedBatchCount - 3) }}</span>
+                                </button>
                             @endif
                         @else
-                            <span class="text-xs text-slate-400 italic">—</span>
+                            <span class="text-xs text-slate-400">—</span>
                         @endif
                     </td>
 
-                    <!-- Expiry Date -->
-                    <td class="px-6 py-4 whitespace-nowrap">
+                    <!-- Nearest Expiry Date -->
+                    <td class="px-6 py-3.5 whitespace-nowrap">
                         @if($displayBatch && $displayBatch->expiration_date)
                             @php
                                 $expDate      = \Carbon\Carbon::parse($displayBatch->expiration_date);
-                                $daysLeft     = (int) now()->startOfDay()->diffInDays($expDate->startOfDay(), false);
+                                $daysLeft     = (int) $todayCarbon->diffInDays($expDate->copy()->startOfDay(), false);
                                 $isExpired    = $daysLeft < 0;
                                 $isNearExpiry = !$isExpired && $daysLeft <= 7;
                             @endphp
@@ -221,19 +326,21 @@
                                 {{ $expDate->format('M d, Y') }}
                             </span>
                             @if($isExpired)
-                                <span class="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-rose-100 text-rose-700">
-                                    <i class="bi bi-x-circle"></i> Expired
+                                <span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-700">
+                                    Expired
                                 </span>
                             @elseif($isNearExpiry)
-                                <span class="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 text-amber-700">
-                                    <i class="bi bi-exclamation-triangle"></i> {{ $daysLeft }}d left
+                                <span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-700">
+                                    {{ $daysLeft }}d left
                                 </span>
                             @endif
-                            <span class="block text-[10px] text-slate-400">Batch #{{ $displayBatch->id }}</span>
+                            @if($activeBatchCount > 1)
+                                <span class="block text-[10px] font-mono text-slate-400 mt-0.5">{{ $displayBatch->displayBatchNumber() }}</span>
+                            @endif
                         @elseif($displayBatch)
-                            <span class="text-xs text-slate-400 italic">No expiry set</span>
+                            <span class="text-xs text-slate-400">No expiry set</span>
                         @else
-                            <span class="text-xs text-slate-400 italic">—</span>
+                            <span class="text-xs text-slate-400">—</span>
                         @endif
                     </td>
                 </tr>
@@ -257,9 +364,14 @@
                 @endforelse
             </tbody>
         </table>
+        @endif
     </div>
 
-    @if($products->hasPages())
+    @if($filter === 'near_expiry' && $upcomingExpiryBatches && $upcomingExpiryBatches->hasPages())
+    <div class="px-6 py-4 border-t border-slate-100 bg-slate-50/50">
+        {{ $upcomingExpiryBatches->links() }}
+    </div>
+    @elseif($filter !== 'near_expiry' && $products->hasPages())
     <div class="px-6 py-4 border-t border-slate-100 bg-slate-50/50">
         {{ $products->links() }}
     </div>
@@ -279,12 +391,13 @@
                 <!-- Product Selector -->
                 <div>
                     <label for="product_id" class="block text-sm font-semibold text-slate-700">Select Product</label>
-                    <select name="product_id" id="product_id" required onchange="syncStockLimitState()"
+                    <select name="product_id" id="product_id" required onchange="syncStockLimitState(); renderSelectedProductBatches();"
                         class="mt-1.5 block w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 text-sm transition-all">
                         <option value="">-- Choose Product --</option>
                         @foreach($productsForForm as $p)
-                            <option value="{{ $p->id }}" data-stock="{{ $p->stock }}" data-available="{{ $p->available_stock }}" data-name="{{ $p->product_name }}" {{ old('product_id') == $p->id ? 'selected' : '' }}>
-                                {{ $p->product_name }} ({{ $p->size }}) - Stock: {{ $p->stock }}/{{ \App\Models\Product::MAX_STOCK_LIMIT }} (Avail: {{ $p->available_stock }})
+                            @php $pShelfLife = $p->resolveShelfLifeDays(); @endphp
+                            <option value="{{ $p->id }}" data-stock="{{ $p->stock }}" data-available="{{ $p->available_stock }}" data-name="{{ $p->product_name }}" data-shelf-life="{{ $pShelfLife ?? '' }}" {{ old('product_id') == $p->id ? 'selected' : '' }}>
+                                {{ $p->product_name }} ({{ $p->size }}) — Stock: {{ $p->stock }}
                             </option>
                         @endforeach
                     </select>
@@ -293,12 +406,25 @@
                     @enderror
                 </div>
 
+                <!-- Selected Product Existing Batches Preview -->
+                <div id="selected-product-batches-panel" class="hidden rounded-xl bg-slate-50 border border-slate-200/80 p-3 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                            <i class="bi bi-layers text-sky-600"></i>
+                            <span>Existing Active Batches</span>
+                        </span>
+                        <span id="selected-product-batches-count" class="text-[10px] font-semibold text-slate-500"></span>
+                    </div>
+                    <div id="selected-product-batches-list" class="space-y-1.5 max-h-36 overflow-y-auto pr-0.5"></div>
+                    <p id="selected-product-batches-note" class="text-[10px] text-slate-500 border-t border-slate-200/70 pt-1.5"></p>
+                </div>
+
                 <!-- Adjustment Type -->
                 <div>
                     <label for="adjustment_type" class="block text-sm font-semibold text-slate-700">Adjustment Type</label>
                     <select name="adjustment_type" id="adjustment_type" required onchange="toggleExpiryField()"
                         class="mt-1.5 block w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 text-sm transition-all">
-                        <option value="in" {{ old('adjustment_type', 'in') == 'in' ? 'selected' : '' }}>Stock In (Add Inventory)</option>
+                        <option value="in" {{ old('adjustment_type', 'in') == 'in' ? 'selected' : '' }}>Stock In (Add New Batch)</option>
                         <option value="out" {{ old('adjustment_type') == 'out' ? 'selected' : '' }}>Stock Out (FIFO Deduction)</option>
                     </select>
                 </div>
@@ -319,29 +445,54 @@
                     @enderror
                 </div>
 
-                <!-- Batch Dates (Only for Stock In) -->
+                <!-- Batch Details & Automated Dates (Only for Stock In) -->
                 @php
-                    $initialMfgDate = old('manufacturing_date', date('Y-m-d'));
+                    $initialBatchNumber = old('batch_number', '');
                 @endphp
                 <div id="dates_container" class="space-y-4">
                     <div>
-                        <label for="manufacturing_date" class="block text-sm font-semibold text-slate-700">Manufacturing Date</label>
-                        <input type="date" name="manufacturing_date" id="manufacturing_date" value="{{ $initialMfgDate }}" max="{{ date('Y-m-d') }}"
-                            oninput="syncStockDates()" onchange="syncStockDates()"
-                            class="mt-1.5 block w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 text-sm transition-all">
-                        @error('manufacturing_date')
+                        <div class="flex items-center justify-between">
+                            <label for="batch_number" class="block text-sm font-semibold text-slate-700">Batch Number</label>
+                            <button type="button" onclick="resetSuggestedBatchNumber()" class="text-[11px] font-semibold text-sky-600 hover:text-sky-800 cursor-pointer">
+                                Auto Suggest
+                            </button>
+                        </div>
+                        <input type="text" name="batch_number" id="batch_number" maxlength="64" value="{{ $initialBatchNumber }}"
+                            oninput="batchNumberManuallyEdited = true;"
+                            class="mt-1.5 block w-full px-3 py-2 bg-slate-50 border {{ $errors->has('batch_number') ? 'border-rose-500 bg-rose-50/40' : 'border-slate-200' }} rounded-xl text-slate-900 font-mono focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 text-sm transition-all"
+                            placeholder="e.g. Batch 2 (auto-generated if blank)">
+                        <p class="mt-1 text-[10px] text-slate-400">Saved exactly as entered. Auto-generated only if left blank.</p>
+                        @error('batch_number')
                             <p class="mt-1 text-xs font-semibold text-rose-600">{{ $message }}</p>
                         @enderror
                     </div>
-                    <div>
+
+                    <!-- Real-Time Stock-In Timestamp (Auto) -->
+                    <div class="rounded-xl bg-sky-50/70 border border-sky-200/80 px-3.5 py-2.5">
+                        <span class="block text-[11px] font-bold text-sky-900">Stock-In Date &amp; Time (Auto-Recorded)</span>
+                        <span id="realtime_stock_in_display" class="block text-sm font-mono font-bold text-sky-700 mt-0.5">
+                            {{ now('Asia/Manila')->format('M d, Y h:i A') }}
+                        </span>
+                        <span class="block text-[10px] text-slate-500 mt-0.5">Current date &amp; time are automatically logged on submission.</span>
+                    </div>
+
+                    <!-- Auto-Calculated Expiration Date Preview -->
+                    <div id="auto_expiry_box" class="rounded-xl bg-emerald-50/70 border border-emerald-200/80 px-3.5 py-2.5">
+                        <span class="block text-[11px] font-bold text-emerald-900">Expiration Date (Auto-Calculated)</span>
+                        <span id="auto_expiry_display" class="block text-sm font-bold text-emerald-700 mt-0.5">Select a product to preview expiration date</span>
+                        <span id="auto_expiry_rule" class="block text-[10px] text-slate-500 mt-0.5">Yogurt: 24d &middot; Milk: 27d &middot; Graham Bar &amp; Ice Cream: 30d</span>
+                    </div>
+
+                    <!-- Fallback Manual Expiry Input (Only shown if product has no shelf-life rule) -->
+                    <div id="manual_expiry_wrap" class="hidden">
                         <label for="expiration_date" class="block text-sm font-semibold text-slate-700">Expiration Date</label>
                         <input type="date" name="expiration_date" id="expiration_date" value="{{ old('expiration_date') }}"
-                            @if($initialMfgDate) min="{{ $initialMfgDate }}" @endif
+                            min="{{ $today }}"
                             oninput="syncStockDates()" onchange="syncStockDates()"
                             class="mt-1.5 block w-full px-3 py-2 {{ $errors->has('expiration_date') ? 'bg-rose-50/40 border-rose-500 text-rose-900 focus:ring-rose-500/20 focus:border-rose-500' : 'bg-slate-50 border-slate-200 text-slate-900 focus:ring-sky-500/20 focus:border-sky-500' }} border rounded-xl focus:outline-none focus:ring-2 text-sm transition-all">
                         <p id="stock_date_error" class="hidden items-start gap-1.5 mt-1.5 text-xs font-semibold text-rose-600" role="alert">
                             <i class="bi bi-exclamation-circle-fill mt-0.5 shrink-0"></i>
-                            <span id="stock_date_error_text">Expiration date must be on or after the manufacturing date.</span>
+                            <span id="stock_date_error_text">Invalid expiration date.</span>
                         </p>
                         @error('expiration_date')
                             <p id="stock_date_server_error" class="flex items-start gap-1.5 mt-1.5 text-xs font-semibold text-rose-600" role="alert">
@@ -382,21 +533,38 @@
             <div class="flex-grow overflow-y-auto max-h-[420px]">
                 <div class="divide-y divide-slate-100">
                     @forelse($recentTransactions as $log)
-                    <div class="p-4 flex items-start justify-between hover:bg-slate-50/50 transition-colors">
-                        <div class="flex space-x-3">
+                    @php
+                        $logStockInDate = $log->effectiveStockInDate();
+                    @endphp
+                    <div class="p-4 flex items-start justify-between gap-3 hover:bg-slate-50/50 transition-colors">
+                        <div class="flex space-x-3 min-w-0">
                             <div class="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 {{ $log->stock_in > 0 ? 'bg-emerald-50 text-emerald-700 border border-emerald-100' : 'bg-rose-50 text-rose-700 border border-rose-100' }}">
                                 <i class="bi {{ $log->stock_in > 0 ? 'bi-plus-circle-fill' : 'bi-dash-circle-fill' }} text-lg"></i>
                             </div>
-                            <div>
-                                <p class="text-sm font-bold text-slate-950">{{ $log->product->product_name }} ({{ $log->product->size }})</p>
-                                <p class="text-[11px] text-slate-500">Remarks: <span class="font-medium text-slate-700">{{ $log->remarks }}</span></p>
-                                <p class="text-[10px] text-slate-400 mt-0.5">{{ $log->created_at->format('M d, Y h:i A') }}</p>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <p class="text-sm font-bold text-slate-950">{{ $log->product->product_name }} ({{ $log->product->size }})</p>
+                                    <span class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200/80 font-mono text-[10px] font-bold text-slate-700">{{ $log->displayBatchNumber() }}</span>
+                                </div>
+                                <p class="text-[11px] text-slate-500 mt-0.5">Remarks: <span class="font-medium text-slate-700">{{ $log->remarks }}</span></p>
+                                <div class="flex items-center gap-x-2.5 gap-y-0.5 flex-wrap text-[10px] text-slate-400 mt-0.5">
+                                    @if($log->stock_in > 0 && $logStockInDate)
+                                        <span>Stock-In: <strong class="text-slate-600">{{ $log->created_at ? $log->created_at->timezone('Asia/Manila')->format('M d, Y h:i A') : $logStockInDate->format('M d, Y') }}</strong></span>
+                                        <span>&bull;</span>
+                                    @endif
+                                    <span>Logged {{ $log->created_at->timezone('Asia/Manila')->format('M d, Y h:i A') }}</span>
+                                </div>
                             </div>
                         </div>
-                        <div class="text-right">
+                        <div class="text-right flex-shrink-0">
                             <span class="text-sm font-black {{ $log->stock_in > 0 ? 'text-emerald-600' : 'text-rose-600' }}">
                                 {{ $log->stock_in > 0 ? '+' . $log->stock_in : '-' . $log->stock_out }}
                             </span>
+                            @if($log->stock_in > 0)
+                                <p class="text-[10px] font-bold mt-0.5 {{ $log->remaining_stock > 0 ? 'text-sky-700' : 'text-slate-400' }}">
+                                    {{ $log->remaining_stock > 0 ? 'Rem: ' . $log->remaining_stock . ' / ' . $log->stock_in : 'Depleted' }}
+                                </p>
+                            @endif
                             @if($log->manufacturing_date)
                                 <p class="text-[9px] text-slate-400 font-medium mt-0.5">Mfg: {{ \Carbon\Carbon::parse($log->manufacturing_date)->format('M d, Y') }}</p>
                             @endif
@@ -562,67 +730,214 @@
         updateAdjustmentSubmitButton();
     }
 
-    function syncStockDates(clearServerError = true) {
+    function updateRealtimeStockInClock() {
+        const el = document.getElementById('realtime_stock_in_display');
+        if (!el) return;
+        const now = new Date();
+        el.textContent = now.toLocaleString('en-US', {
+            timeZone: 'Asia/Manila',
+            month: 'short',
+            day: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: true
+        });
+    }
+
+    function updateAutoExpiryPreview() {
+        const productSelect = document.getElementById('product_id');
         const typeSelect = document.getElementById('adjustment_type');
-        const mfgInput = document.getElementById('manufacturing_date');
+        const autoBox = document.getElementById('auto_expiry_box');
+        const autoDisplay = document.getElementById('auto_expiry_display');
+        const autoRule = document.getElementById('auto_expiry_rule');
+        const manualWrap = document.getElementById('manual_expiry_wrap');
         const expiryInput = document.getElementById('expiration_date');
 
-        if (!mfgInput || !expiryInput) return true;
+        if (!productSelect || (typeSelect && typeSelect.value === 'out')) return;
 
-        if (typeSelect && typeSelect.value === 'out') {
-            setExpiryErrorState(false, '', true);
-            return true;
-        }
+        const selectedOpt = productSelect.options[productSelect.selectedIndex];
+        const shelfLifeRaw = selectedOpt ? selectedOpt.dataset.shelfLife : '';
+        const shelfLife = shelfLifeRaw ? parseInt(shelfLifeRaw, 10) : 0;
 
-        const mfgVal = mfgInput.value;
-        const expVal = expiryInput.value;
-
-        if (mfgVal) {
-            // Directly bind minimum selectable expiration date to the manufacturing date
-            expiryInput.min = mfgVal;
-
-            if (expVal && expVal < mfgVal) {
-                const msg = `Expiration date must be on or after the manufacturing date (${formatIsoDate(mfgVal)}).`;
-                setExpiryErrorState(true, msg, true);
-                return false;
+        if (shelfLife > 0) {
+            const expDate = new Date();
+            expDate.setDate(expDate.getDate() + shelfLife);
+            const formatted = expDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+            if (autoDisplay) autoDisplay.textContent = formatted;
+            if (autoRule) autoRule.textContent = `Automatically assigned (+${shelfLife} days from real-time stock-in date).`;
+            if (autoBox) autoBox.classList.remove('hidden');
+            if (manualWrap) manualWrap.classList.add('hidden');
+            if (expiryInput) {
+                expiryInput.removeAttribute('required');
+                expiryInput.disabled = true;
+            }
+        } else if (productSelect.value) {
+            if (autoBox) autoBox.classList.add('hidden');
+            if (manualWrap) manualWrap.classList.remove('hidden');
+            if (expiryInput) {
+                expiryInput.disabled = false;
+                expiryInput.setAttribute('required', 'required');
             }
         } else {
-            expiryInput.removeAttribute('min');
+            if (autoBox) autoBox.classList.remove('hidden');
+            if (autoDisplay) autoDisplay.textContent = 'Select a product to preview expiration date';
+            if (autoRule) autoRule.textContent = 'Yogurt: 24d · Milk: 27d · Graham Bar & Ice Cream: 30d';
+            if (manualWrap) manualWrap.classList.add('hidden');
+            if (expiryInput) {
+                expiryInput.removeAttribute('required');
+                expiryInput.disabled = true;
+            }
+        }
+    }
+
+    function syncStockDates(clearServerError = true) {
+        const typeSelect = document.getElementById('adjustment_type');
+        const expiryInput = document.getElementById('expiration_date');
+
+        updateAutoExpiryPreview();
+
+        if (!expiryInput || expiryInput.disabled || (typeSelect && typeSelect.value === 'out')) {
+            setExpiryErrorState(false, '', true);
+            return true;
         }
 
         setExpiryErrorState(false, '', clearServerError);
         return true;
     }
 
+    const PRODUCT_BATCHES_MAP = @json($productBatchesMap);
+    const INITIAL_SUGGESTED_BATCH = @json($suggestedBatchNumber);
+    let batchNumberManuallyEdited = {{ old('batch_number') && old('batch_number') !== $suggestedBatchNumber ? 'true' : 'false' }};
+
+    function escapeHtml(value) {
+        return String(value ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function toggleExtraBatches(productId, btn, hiddenCount) {
+        const rows = document.querySelectorAll(`.extra-batch-row-${productId}`);
+        if (!rows.length) return;
+        const willExpand = rows[0].classList.contains('hidden');
+        rows.forEach((row) => row.classList.toggle('hidden', !willExpand));
+        const label = hiddenCount === 1 ? 'batch' : 'batches';
+        btn.innerHTML = willExpand
+            ? `<i class="bi bi-chevron-up text-[10px]"></i><span>Show fewer batches</span>`
+            : `<i class="bi bi-chevron-down text-[10px]"></i><span>Show ${hiddenCount} more ${label}</span>`;
+    }
+
+    function renderSelectedProductBatches() {
+        const productSelect = document.getElementById('product_id');
+        const typeSelect = document.getElementById('adjustment_type');
+        const panel = document.getElementById('selected-product-batches-panel');
+        const countEl = document.getElementById('selected-product-batches-count');
+        const listEl = document.getElementById('selected-product-batches-list');
+        const noteEl = document.getElementById('selected-product-batches-note');
+
+        if (!productSelect || !panel || !listEl) return;
+
+        const productId = productSelect.value;
+        if (!productId) {
+            panel.classList.add('hidden');
+            listEl.innerHTML = '';
+            return;
+        }
+
+        const batches = PRODUCT_BATCHES_MAP[productId] || [];
+        panel.classList.remove('hidden');
+
+        if (countEl) {
+            countEl.textContent = batches.length === 1 ? '1 active batch' : `${batches.length} active batches`;
+        }
+
+        if (!batches.length) {
+            listEl.innerHTML = `<p class="text-[11px] text-slate-400 italic py-1">No active batches registered yet.</p>`;
+        } else {
+            listEl.innerHTML = batches.map((b) => {
+                const ageBadge = b.is_oldest
+                    ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">Oldest</span>`
+                    : (b.is_newest
+                        ? `<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 text-[9px] font-bold">Newest</span>`
+                        : '');
+                const expPart = b.expiration_date ? ` &bull; Exp: ${escapeHtml(b.expiration_date)}` : '';
+                return `
+                    <div class="rounded-lg bg-white border border-slate-200/80 px-2.5 py-1.5 text-[11px]">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="font-mono font-bold text-slate-800 truncate">${escapeHtml(b.batch_number)}</span>
+                                ${ageBadge}
+                            </div>
+                            <span class="font-bold text-slate-900 shrink-0">${b.remaining_stock} left</span>
+                        </div>
+                        <div class="text-[10px] text-slate-500 mt-0.5">Added: ${escapeHtml(b.stock_in_date)}${expPart}</div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        if (noteEl) {
+            const isOut = typeSelect && typeSelect.value === 'out';
+            noteEl.textContent = isOut
+                ? 'FIFO deduction will automatically consume the oldest batch first.'
+                : 'New stock will be recorded as a separate batch without overwriting older batches.';
+        }
+    }
+
+    function syncBatchNumberWithStockInDate() {
+        // Intentionally preserve exact user-entered batch_number without auto-mutating
+    }
+
+    function resetSuggestedBatchNumber() {
+        const batchInput = document.getElementById('batch_number');
+        if (!batchInput) return;
+
+        batchNumberManuallyEdited = false;
+        batchInput.value = INITIAL_SUGGESTED_BATCH;
+    }
+
     function toggleExpiryField(isInitialLoad = false) {
         const typeSelect = document.getElementById('adjustment_type');
         const datesContainer = document.getElementById('dates_container');
-        const mfgInput = document.getElementById('manufacturing_date');
+        const batchInput = document.getElementById('batch_number');
         const expiryInput = document.getElementById('expiration_date');
 
         if (typeSelect.value === 'out') {
             datesContainer.style.display = 'none';
-            expiryInput.removeAttribute('required');
-            expiryInput.disabled = true;
-            mfgInput.disabled = true;
+            if (expiryInput) {
+                expiryInput.removeAttribute('required');
+                expiryInput.disabled = true;
+            }
+            if (batchInput) batchInput.disabled = true;
             syncStockDates(true);
         } else {
             datesContainer.style.display = 'block';
-            expiryInput.disabled = false;
-            mfgInput.disabled = false;
-            expiryInput.setAttribute('required', 'required');
+            if (batchInput) batchInput.disabled = false;
+            updateAutoExpiryPreview();
             syncStockDates(!isInitialLoad);
         }
         syncStockLimitState();
+        renderSelectedProductBatches();
     }
 
     document.addEventListener('DOMContentLoaded', function () {
+        updateRealtimeStockInClock();
+        setInterval(updateRealtimeStockInClock, 1000);
         toggleExpiryField(true);
         syncStockLimitState();
+        renderSelectedProductBatches();
+
+        const productSelect = document.getElementById('product_id');
+        if (productSelect) {
+            productSelect.addEventListener('change', updateAutoExpiryPreview);
+        }
 
         const form = document.getElementById('stockAdjustmentForm');
         const expiryInput = document.getElementById('expiration_date');
-        const mfgInput = document.getElementById('manufacturing_date');
         const typeSelect = document.getElementById('adjustment_type');
 
         if (form) {
@@ -636,18 +951,8 @@
                     }
                     if (!syncStockDates(true)) {
                         e.preventDefault();
-                        if (expiryInput) expiryInput.focus();
+                        if (expiryInput && !expiryInput.disabled) expiryInput.focus();
                     }
-                }
-            });
-        }
-
-        if (expiryInput) {
-            expiryInput.addEventListener('invalid', function (e) {
-                if (typeSelect && typeSelect.value === 'in' && mfgInput && mfgInput.value && expiryInput.value && expiryInput.value < mfgInput.value) {
-                    e.preventDefault();
-                    syncStockDates(true);
-                    expiryInput.focus();
                 }
             });
         }

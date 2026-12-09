@@ -59,7 +59,7 @@ class RiderRemittanceController extends Controller
         $totalRemittedToday = (float) CashLedgerEntry::whereDate('ledger_date', $today)
             ->where('entry_type', 'RIDER_REMITTANCE')
             ->sum('amount_remitted');
-        $pendingVerificationsCount = RiderRemittance::where('status', 'pending_verification')->count();
+        $pendingVerificationsCount = RiderRemittance::pendingActionCount();
         $todayNetVariance = (float) CashLedgerEntry::whereDate('ledger_date', $today)
             ->where('entry_type', 'RIDER_REMITTANCE')
             ->sum('variance');
@@ -93,6 +93,39 @@ class RiderRemittanceController extends Controller
 
         $selectedRiderId = $request->query('rider_id');
 
+        // 5. Delivered Rider-Delivery Reserved Orders awaiting admin confirmation of delivery & rider remittance
+        $deliveredReservationsQuery = RiderRemittance::deliveredReservedOrdersAwaitingConfirmationQuery();
+
+        if ($request->filled('rider_id')) {
+            $deliveredReservationsQuery->where('rider_id', $request->rider_id);
+        }
+
+        if ($request->filled('search')) {
+            $search = trim($request->search);
+            $deliveredReservationsQuery->where(function ($q) use ($search) {
+                $q->where('order_number', 'like', "%{$search}%")
+                  ->orWhereHas('reservation', function ($rq) use ($search) {
+                      $rq->where('reservation_code', 'like', "%{$search}%")
+                         ->orWhere('customer_name', 'like', "%{$search}%");
+                  })
+                  ->orWhereHas('rider', function ($rq) use ($search) {
+                      $rq->where('name', 'like', "%{$search}%");
+                  });
+            });
+        }
+
+        $deliveredReservationsPendingRemittance = in_array($request->input('status', 'all'), ['all', 'pending_verification'], true)
+            ? $deliveredReservationsQuery->get()
+            : collect();
+
+        $pickupReservationRemittances = in_array($request->input('status', 'all'), ['all', 'confirmed'], true)
+            ? CashLedgerEntry::with(['admin', 'reservation'])
+                ->where('entry_type', 'PICKUP_BALANCE_REMITTANCE')
+                ->latest('recorded_at')
+                ->take(10)
+                ->get()
+            : collect();
+
         return view('admin.remittances.index', compact(
             'activeRiders',
             'ridersWithPending',
@@ -104,7 +137,9 @@ class RiderRemittanceController extends Controller
             'totalUnremittedCash',
             'selectedRiderId',
             'dateRangeLabel',
-            'filterType'
+            'filterType',
+            'deliveredReservationsPendingRemittance',
+            'pickupReservationRemittances'
         ));
     }
 
@@ -113,7 +148,7 @@ class RiderRemittanceController extends Controller
      */
     public function parseDateRange(Request $request): array
     {
-        $filterType = $request->input('filter_type', 'monthly');
+        $filterType = $request->input('filter_type', 'all');
 
         switch ($filterType) {
             case 'daily':
@@ -176,8 +211,11 @@ class RiderRemittanceController extends Controller
             'rider',
             'admin',
             'orders.customer',
+            'orders.reservation',
             'orders.orderItems.product'
-        ])->latest('id');
+        ])
+        ->orderByRaw("CASE WHEN status = 'pending_verification' THEN 0 ELSE 1 END ASC")
+        ->latest('id');
 
         if ($request->filled('date')) {
             $historyQuery->whereDate('created_at', $request->date);
@@ -332,12 +370,14 @@ class RiderRemittanceController extends Controller
      */
     public function store(Request $request)
     {
+        abort_if(auth()->user()?->role !== 'admin', 403, 'Only admins can verify remittances.');
+
         $request->validate([
             'rider_id' => 'required|exists:users,id',
             'order_ids' => 'required|array|min:1',
             'order_ids.*' => 'required|exists:orders,id',
             'actual_amount' => 'required|numeric|min:0',
-            'payment_method' => 'required|string|in:Cash,GCash Transfer,Bank Transfer,Other',
+            'payment_method' => 'required|string|in:Cash,GCash,GCash Transfer,Card,Other',
             'notes' => 'nullable|string|max:1000',
             'action_type' => 'required|in:confirm,pending',
         ]);
@@ -436,6 +476,9 @@ class RiderRemittanceController extends Controller
                     'ip_address' => $request->ip(),
                 ]);
 
+                // Mark matching unread admin remittance/reservation notifications as read after confirmation
+                $this->markMatchingRemittanceNotificationsRead($remittance, $orders);
+
                 // Notify Rider
                 AppNotification::create([
                     'user_id' => $rider->id,
@@ -496,12 +539,22 @@ class RiderRemittanceController extends Controller
                 'created_at' => $remittance->created_at->format('M d, Y h:i A'),
                 'verified_at' => $remittance->verified_at ? $remittance->verified_at->format('M d, Y h:i A') : null,
                 'orders' => $remittance->orders->map(function ($order) {
+                    $isReservation = $order->isReservationOrder() || $order->reservation !== null;
+                    $downPayment = round((float) ($order->down_payment_paid > 0 ? $order->down_payment_paid : ($order->reservation?->down_payment ?? 0)), 2);
+                    $remainingBalance = round(max(0.0, $order->pending_balance !== null ? (float) $order->pending_balance : ((float) $order->total_amount - $downPayment)), 2);
+
                     return [
                         'id' => $order->id,
                         'order_number' => $order->order_number,
+                        'is_reservation' => $isReservation,
+                        'reservation_code' => $order->reservation?->reservation_code,
+                        'reservation_schedule' => $order->reservation?->pickup_date?->format('M d, Y')
+                            . ($order->reservation?->formatted_pickup_time ? ' · ' . $order->reservation->formatted_pickup_time : ''),
                         'customer_name' => $order->reservation?->customer_name ?? $order->customer?->name ?? 'Guest Customer',
                         'delivery_address' => $order->delivery_address ?? 'N/A',
                         'total_sales_value' => (float) $order->total_amount,
+                        'down_payment' => $downPayment,
+                        'remaining_balance' => $remainingBalance,
                         'subtotal' => (float) $order->subtotal,
                         'delivery_fee' => (float) $order->delivery_fee,
                         'amount' => (float) ($order->pivot->amount ?? $order->collectibleCodAmount()),
@@ -527,6 +580,8 @@ class RiderRemittanceController extends Controller
      */
     public function verify(Request $request, RiderRemittance $remittance)
     {
+        abort_if(auth()->user()?->role !== 'admin', 403, 'Only admins can verify remittances.');
+
         if ($remittance->status === 'confirmed') {
             return redirect()->back()->with('error', 'This remittance is already confirmed.');
         }
@@ -575,20 +630,23 @@ class RiderRemittanceController extends Controller
                 'ip_address' => $request->ip(),
             ]);
 
+            // Mark matching unread admin remittance notification(s) as read only now that admin has confirmed it
+            $this->markMatchingRemittanceNotificationsRead($remittance, $remittance->orders);
+
             // Notify Rider
             if ($remittance->rider_id) {
                 AppNotification::create([
                     'user_id' => $remittance->rider_id,
-                    'title' => 'Remittance Verified',
-                    'message' => "Your pending remittance {$remittance->reference_no} has been verified and confirmed by admin.",
-                    'link' => route('rider.history'),
+                    'title' => 'Delivery & Remittance Verified',
+                    'message' => "Your remittance {$remittance->reference_no} has been verified by admin as proof of delivery.",
+                    'link' => route('rider.dashboard'),
                     'is_read' => false,
                 ]);
             }
 
             DB::commit();
 
-            return redirect()->back()->with('success', "Remittance {$remittance->reference_no} has been confirmed and logged to the daily cash ledger.");
+            return redirect()->back()->with('success', "Remittance {$remittance->reference_no} verified. Delivery confirmed for {$remittance->orders_count} order(s).");
 
         } catch (\Throwable $e) {
             DB::rollBack();
@@ -601,6 +659,8 @@ class RiderRemittanceController extends Controller
      */
     public function reject(Request $request, RiderRemittance $remittance)
     {
+        abort_if(auth()->user()?->role !== 'admin', 403, 'Only admins can reject remittances.');
+
         if ($remittance->status === 'confirmed') {
             return redirect()->back()->with('error', 'Cannot reject an already confirmed remittance.');
         }
@@ -628,6 +688,18 @@ class RiderRemittanceController extends Controller
                 'ip_address' => $request->ip(),
             ]);
 
+            $this->markMatchingRemittanceNotificationsRead($remittance, $remittance->orders);
+
+            if ($remittance->rider_id) {
+                AppNotification::create([
+                    'user_id' => $remittance->rider_id,
+                    'title' => 'Remittance Rejected — Action Required',
+                    'message' => "Your remittance {$remittance->reference_no} (₱" . number_format((float) $remittance->actual_amount, 2) . ") was rejected by Admin. Please review and resubmit your remittance.",
+                    'link' => route('rider.dashboard'),
+                    'is_read' => false,
+                ]);
+            }
+
             DB::commit();
 
             return redirect()->back()->with('success', "Remittance {$remittance->reference_no} marked as rejected. Orders have been released back to pending remittance.");
@@ -636,6 +708,41 @@ class RiderRemittanceController extends Controller
             DB::rollBack();
             return redirect()->back()->with('error', 'Action failed: ' . $e->getMessage());
         }
+    }
+
+    /**
+     * Mark unread admin remittance notifications matching this remittance reference or its attached orders/reservations as read.
+     */
+    protected function markMatchingRemittanceNotificationsRead(RiderRemittance $remittance, $orders): void
+    {
+        $adminIds = User::where('role', 'admin')->pluck('id');
+        if ($adminIds->isEmpty()) {
+            return;
+        }
+
+        $tokens = array_filter([$remittance->reference_no]);
+        foreach ($orders as $ord) {
+            if (!empty($ord->order_number)) {
+                $tokens[] = $ord->order_number;
+            }
+            $resCode = $ord->reservation?->reservation_code;
+            if (!empty($resCode)) {
+                $tokens[] = $resCode;
+            }
+        }
+        $tokens = array_values(array_unique($tokens));
+        if (empty($tokens)) {
+            return;
+        }
+
+        AppNotification::whereIn('user_id', $adminIds)
+            ->where('is_read', false)
+            ->where(function ($q) use ($tokens) {
+                foreach ($tokens as $token) {
+                    $q->orWhere('message', 'like', '%' . $token . '%');
+                }
+            })
+            ->update(['is_read' => true]);
     }
 }
 

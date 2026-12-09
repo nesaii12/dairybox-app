@@ -24,7 +24,7 @@
     <style>
         body {
             font-family: 'Outfit', sans-serif;
-            background-color: #faf8f2;
+            background-color: #f8fafc;
         }
         .font-serif {
             font-family: 'Playfair Display', Georgia, serif;
@@ -124,35 +124,42 @@
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     @yield('styles')
 </head>
-<body class="h-full flex flex-col text-slate-800 antialiased">
+<body class="h-full flex flex-col text-slate-800 antialiased db-canvas">
 
     <!-- Top Navigation Bar -->
-    <nav class="bg-[#fffdf8]/90 backdrop-blur-md sticky top-0 z-40 border-b border-amber-200/50 shadow-2xs">
+    <nav class="bg-white/85 backdrop-blur-lg sticky top-0 z-40 border-b border-slate-200/60 shadow-[0_1px_12px_-4px_rgba(15,23,42,0.06)]">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div class="flex items-center justify-between h-16">
                 <!-- Logo -->
                 <div class="flex items-center space-x-8">
-                    <a href="{{ url('/') }}" class="flex items-center space-x-2.5 hover:opacity-90 transition-opacity">
-                        <div class="w-9 h-9 rounded-xl bg-amber-50 flex items-center justify-center p-1 border border-amber-100 shadow-xs">
+                    <a href="{{ url('/') }}" class="flex items-center space-x-2.5 group">
+                        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-50 to-cyan-50 flex items-center justify-center p-1 border border-sky-100/90 shadow-2xs group-hover:scale-105 transition-transform duration-200">
                             <img src="{{ asset('images/dairybox-icon.png') }}" alt="DairyBox" class="w-full h-full object-contain">
                         </div>
                         <span class="text-xl font-bold tracking-tight text-slate-900">
-                            Dairy<span class="text-[#0ea5e9]">Box</span>
+                            Dairy<span class="text-sky-500">Box</span>
                         </span>
                     </a>
 
                     <!-- Desktop Navigation Links -->
-                    <div class="hidden md:flex space-x-1.5">
-                        <a href="{{ url('/') }}" class="px-4 py-2 rounded-full text-xs transition-all {{ request()->is('/') ? 'font-bold bg-amber-100/70 text-amber-950 border border-amber-200/60 shadow-2xs' : 'font-semibold text-slate-600 hover:text-slate-900 hover:bg-amber-50/50' }}">
-                            Home
+                    <div class="hidden md:flex items-center space-x-1">
+                        <a href="{{ url('/') }}" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs transition-all duration-200 {{ request()->is('/') ? 'font-bold bg-sky-50 text-sky-700 shadow-2xs' : 'font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100/70' }}">
+                            <i class="bi {{ request()->is('/') ? 'bi-house-fill text-sky-500' : 'bi-house text-slate-400' }} text-xs"></i>
+                            <span>Home</span>
                         </a>
-                        <a href="{{ route('customer.catalog') }}" class="px-4 py-2 rounded-full text-xs transition-all {{ request()->routeIs('customer.catalog') || request()->routeIs('customer.product') ? 'font-bold bg-amber-100/70 text-amber-950 border border-amber-200/60 shadow-2xs' : 'font-semibold text-slate-600 hover:text-slate-900 hover:bg-amber-50/50' }}">
-                            Shop
+                        <a href="{{ route('customer.catalog') }}" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs transition-all duration-200 {{ request()->routeIs('customer.catalog') || request()->routeIs('customer.product') ? 'font-bold bg-sky-50 text-sky-700 shadow-2xs' : 'font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100/70' }}">
+                            <i class="bi {{ request()->routeIs('customer.catalog') || request()->routeIs('customer.product') ? 'bi-bag-fill text-sky-500' : 'bi-bag text-slate-400' }} text-xs"></i>
+                            <span>Shop</span>
                         </a>
                         @auth
                             @if(auth()->user()->role === 'customer')
-                                <a href="{{ route('customer.orders.index') }}" class="px-4 py-2 rounded-full text-xs transition-all {{ request()->routeIs('customer.orders.*') ? 'font-bold bg-amber-100/70 text-amber-950 border border-amber-200/60 shadow-2xs' : 'font-semibold text-slate-600 hover:text-slate-900 hover:bg-amber-50/50' }}">
-                                    My Orders
+                                <a href="{{ route('customer.orders.index') }}" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs transition-all duration-200 {{ request()->routeIs('customer.orders.*') ? 'font-bold bg-sky-50 text-sky-700 shadow-2xs' : 'font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100/70' }}">
+                                    <i class="bi {{ request()->routeIs('customer.orders.*') ? 'bi-receipt-cutoff text-sky-500' : 'bi-receipt text-slate-400' }} text-xs"></i>
+                                    <span>My Orders</span>
+                                </a>
+                                <a href="{{ route('customer.reservations.index') }}" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs transition-all duration-200 {{ request()->routeIs('customer.reservations.*') ? 'font-bold bg-sky-50 text-sky-700 shadow-2xs' : 'font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100/70' }}">
+                                    <i class="bi {{ request()->routeIs('customer.reservations.*') ? 'bi-calendar2-check-fill text-sky-500' : 'bi-calendar2-check text-slate-400' }} text-xs"></i>
+                                    <span>Reservations</span>
                                 </a>
                             @endif
                         @endauth
@@ -183,7 +190,7 @@
                                 <button id="notificationBellBtn" class="relative p-2 text-slate-500 hover:text-sky-600 hover:bg-sky-50 rounded-xl transition-all cursor-pointer focus:outline-none" title="Notifications">
                                     <i class="bi bi-bell text-xl"></i>
                                     @if($notifCount > 0)
-                                        <span class="absolute top-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[9px] font-bold text-white ring-2 ring-white animate-pulse">
+                                        <span class="absolute top-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[9px] font-bold text-white ring-2 ring-white">
                                             {{ $notifCount }}
                                         </span>
                                     @endif
@@ -280,15 +287,12 @@
                         @endif
 
                         <!-- Profile Dropdown Menu Trigger -->
-                        <div class="relative pl-2" id="customerUserDropdownContainer">
-                            <button id="customerUserDropdownBtn" type="button" class="flex items-center space-x-2.5 p-1 rounded-xl hover:bg-slate-100/70 transition-all cursor-pointer focus:outline-none group">
-                                <div class="hidden sm:block text-right">
-                                    <p class="text-xs font-bold text-slate-800 leading-tight group-hover:text-sky-600 transition-colors">{{ auth()->user()->name }}</p>
-                                    <p class="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">{{ ucfirst(auth()->user()->role) }}</p>
-                                </div>
-                                <div class="w-9 h-9 rounded-full bg-sky-50 text-sky-700 flex items-center justify-center font-bold text-xs tracking-wider border border-sky-200/80 shadow-2xs group-hover:border-sky-300">
+                        <div class="relative pl-1" id="customerUserDropdownContainer">
+                            <button id="customerUserDropdownBtn" type="button" class="flex items-center space-x-2 p-1 rounded-xl hover:bg-slate-100/70 transition-all cursor-pointer focus:outline-none group">
+                                <div class="w-8 h-8 rounded-full bg-sky-50 text-sky-700 flex items-center justify-center font-bold text-xs tracking-wider border border-sky-200/80">
                                     {{ strtoupper(substr(auth()->user()->name, 0, 2)) }}
                                 </div>
+                                <span class="hidden sm:block text-xs font-bold text-slate-800 group-hover:text-sky-600 transition-colors">{{ auth()->user()->name }}</span>
                                 <i id="customerUserChevron" class="bi bi-chevron-down text-[10px] text-slate-400 group-hover:text-slate-600 transition-transform duration-200"></i>
                             </button>
 
@@ -372,7 +376,7 @@
     @endauth
 
     <!-- Main Container -->
-    <main class="flex-grow py-6 sm:py-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto px-3.5 sm:px-6 lg:px-8">
+    <main class="flex-grow py-6 sm:py-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto px-3.5 sm:px-6 lg:px-8 db-page-enter">
         
         <!-- Alert message flashes using SweetAlert2 -->
         @if(session('success'))
@@ -449,6 +453,10 @@
                     <a href="{{ route('customer.orders.index') }}" class="flex flex-col items-center py-1 px-3 rounded-xl transition-all {{ request()->routeIs('customer.orders.*') ? 'text-[#0ea5e9] font-bold' : 'text-slate-500 hover:text-slate-800 font-medium' }}">
                         <i class="bi {{ request()->routeIs('customer.orders.*') ? 'bi-clock-history' : 'bi-clock' }} text-lg leading-none mb-1"></i>
                         <span class="text-[10px] tracking-tight">Orders</span>
+                    </a>
+                    <a href="{{ route('customer.reservations.index') }}" class="flex flex-col items-center py-1 px-3 rounded-xl transition-all {{ request()->routeIs('customer.reservations.*') ? 'text-[#0ea5e9] font-bold' : 'text-slate-500 hover:text-slate-800 font-medium' }}">
+                        <i class="bi {{ request()->routeIs('customer.reservations.*') ? 'bi-calendar-check-fill' : 'bi-calendar-check' }} text-lg leading-none mb-1"></i>
+                        <span class="text-[10px] tracking-tight">Reserve</span>
                     </a>
                 @endif
             @endauth

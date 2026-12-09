@@ -7,6 +7,7 @@ use App\Services\SettingService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\View\View;
@@ -21,8 +22,20 @@ class SettingController extends Controller
         $user = auth()->user();
         $settings = SettingService::all();
         $cancellationPolicy = SettingService::getReservationCancellationPolicy();
+        $surigaoAreas = SettingService::getSurigaoDeliveryAreas();
 
-        return view('admin.settings.index', compact('user', 'settings', 'cancellationPolicy'));
+        return view('admin.settings.index', compact('user', 'settings', 'cancellationPolicy', 'surigaoAreas'));
+    }
+
+    /**
+     * Dedicated Surigao City Delivery Location Management page (Barangays & Streets/Puroks).
+     */
+    public function locations(): View
+    {
+        abort_if(auth()->user()?->role !== 'admin', 403);
+        $surigaoAreas = SettingService::getSurigaoDeliveryAreas();
+
+        return view('admin.locations.index', compact('surigaoAreas'));
     }
 
     /**
@@ -35,7 +48,9 @@ class SettingController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
-            'phone' => ['nullable', 'string', 'max:30'],
+            'phone' => ['nullable', 'string', 'regex:/^09\d{9}$/'],
+        ], [
+            'phone.regex' => 'Invalid number',
         ]);
 
         $user->update($validated);
@@ -74,7 +89,20 @@ class SettingController extends Controller
             'low_stock_threshold' => ['required', 'integer', 'min:1', 'max:1000'],
             'near_expiry_days' => ['required', 'integer', 'min:1', 'max:90'],
             'order_auto_cancel_hours' => ['required', 'integer', 'min:1', 'max:168'],
+            'gcash_account_name' => ['nullable', 'string', 'max:100'],
+            'gcash_account_number' => ['nullable', 'string', 'max:30'],
+            'gcash_qr_image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
         ]);
+
+        unset($validated['gcash_qr_image']);
+
+        if ($request->hasFile('gcash_qr_image')) {
+            $oldPath = SettingService::get('gcash_qr_path');
+            if ($oldPath && \Illuminate\Support\Facades\Storage::disk('public')->exists($oldPath)) {
+                \Illuminate\Support\Facades\Storage::disk('public')->delete($oldPath);
+            }
+            $validated['gcash_qr_path'] = $request->file('gcash_qr_image')->store('gcash-qr', 'public');
+        }
 
         SettingService::set($validated);
 
@@ -109,5 +137,128 @@ class SettingController extends Controller
         );
 
         return back()->with('success', 'Reservation cancellation policy saved successfully.');
+    }
+
+    /**
+     * Upload, edit, or replace the owner's active GCash QR code from the Admin Dashboard.
+     */
+    public function upsertGcashQr(Request $request): RedirectResponse
+    {
+        abort_if(auth()->user()?->role !== 'admin', 403);
+
+        $existingPath = SettingService::get('gcash_qr_path');
+        $hasExisting = !empty($existingPath) && Storage::disk('public')->exists($existingPath);
+
+        $validated = $request->validate([
+            'gcash_qr_image' => [
+                $hasExisting ? 'nullable' : 'required',
+                'image',
+                'mimes:jpg,jpeg,png,webp',
+                'max:5120',
+            ],
+            'gcash_account_name' => ['nullable', 'string', 'max:100'],
+            'gcash_account_number' => ['nullable', 'string', 'max:30'],
+        ], [
+            'gcash_qr_image.required' => 'Please upload a clear GCash QR code image.',
+            'gcash_qr_image.image' => 'The GCash QR code must be a valid image file (JPG, PNG, or WEBP).',
+            'gcash_qr_image.max' => 'The GCash QR image must not exceed 5MB.',
+        ]);
+
+        $payload = [
+            'gcash_account_name' => filled($validated['gcash_account_name'] ?? null)
+                ? trim($validated['gcash_account_name'])
+                : null,
+            'gcash_account_number' => filled($validated['gcash_account_number'] ?? null)
+                ? trim($validated['gcash_account_number'])
+                : null,
+        ];
+
+        $actionMessage = 'GCash QR payment details updated successfully.';
+
+        if ($request->hasFile('gcash_qr_image')) {
+            if (!empty($existingPath) && Storage::disk('public')->exists($existingPath)) {
+                Storage::disk('public')->delete($existingPath);
+            }
+            $payload['gcash_qr_path'] = $request->file('gcash_qr_image')->store('gcash-qr', 'public');
+            $actionMessage = $hasExisting
+                ? 'GCash QR code replaced successfully.'
+                : 'GCash QR code uploaded and activated for checkout.';
+        }
+
+        SettingService::set($payload);
+
+        return back()->with('success', $actionMessage);
+    }
+
+    /**
+     * Delete the active owner GCash QR code.
+     */
+    public function deleteGcashQr(): RedirectResponse
+    {
+        abort_if(auth()->user()?->role !== 'admin', 403);
+
+        $existingPath = SettingService::get('gcash_qr_path');
+        if (!empty($existingPath) && Storage::disk('public')->exists($existingPath)) {
+            Storage::disk('public')->delete($existingPath);
+        }
+
+        SettingService::set([
+            'gcash_qr_path' => null,
+        ]);
+
+        return back()->with('success', 'GCash QR code deleted. Online checkout no longer displays an active QR code.');
+    }
+
+    /**
+     * Add or update a Surigao City barangay and its corresponding streets/puroks.
+     */
+    public function upsertSurigaoArea(Request $request): RedirectResponse
+    {
+        abort_if(auth()->user()?->role !== 'admin', 403);
+
+        $validated = $request->validate([
+            'original_barangay' => ['nullable', 'string', 'max:100'],
+            'barangay' => ['required', 'string', 'max:100'],
+            'streets' => ['required', 'string', 'max:2000'],
+        ], [
+            'barangay.required' => 'Please enter a Surigao City barangay name.',
+            'streets.required' => 'Please enter at least one street or purok.',
+        ]);
+
+        $barangayName = trim($validated['barangay']);
+        $originalName = trim((string) ($validated['original_barangay'] ?? ''));
+
+        $streets = preg_split('/[\r\n,]+/', $validated['streets']) ?: [];
+        $cleanStreets = array_values(array_unique(array_filter(array_map('trim', $streets), fn ($s) => $s !== '')));
+
+        if (empty($cleanStreets)) {
+            return back()->withErrors(['streets' => 'Please provide at least one valid street or purok.'])->withInput();
+        }
+
+        $areas = SettingService::getSurigaoDeliveryAreas();
+        if ($originalName !== '' && $originalName !== $barangayName) {
+            unset($areas[$originalName]);
+        }
+        $areas[$barangayName] = $cleanStreets;
+
+        SettingService::saveSurigaoDeliveryAreas($areas);
+
+        return back()->with('success', "Saved Surigao City delivery area: Brgy. {$barangayName} (" . count($cleanStreets) . " street/purok option(s)).");
+    }
+
+    /**
+     * Remove a Surigao City barangay from delivery areas.
+     */
+    public function deleteSurigaoArea(Request $request): RedirectResponse
+    {
+        abort_if(auth()->user()?->role !== 'admin', 403);
+
+        $barangay = trim((string) $request->input('barangay', ''));
+        $areas = SettingService::getSurigaoDeliveryAreas();
+        unset($areas[$barangay]);
+
+        SettingService::saveSurigaoDeliveryAreas($areas);
+
+        return back()->with('success', "Removed Brgy. {$barangay} from Surigao City delivery areas.");
     }
 }

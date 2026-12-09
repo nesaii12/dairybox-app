@@ -183,4 +183,109 @@ class SettingService
             ? (string) (int) $value
             : rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.');
     }
+
+    /**
+     * Retrieve Surigao City barangays and their corresponding streets/puroks managed by Admin.
+     *
+     * @return array<string, array<int, string>>
+     */
+    public static function getSurigaoDeliveryAreas(): array
+    {
+        $raw = static::get('surigao_delivery_areas', []);
+        if (!is_array($raw)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($raw as $barangay => $streets) {
+            $bName = trim((string) $barangay);
+            if ($bName === '' || !is_array($streets)) {
+                continue;
+            }
+            $cleanStreets = array_values(array_unique(array_filter(array_map(
+                fn ($s) => trim((string) $s),
+                $streets
+            ), fn ($s) => $s !== '')));
+            if (!empty($cleanStreets)) {
+                $normalized[$bName] = $cleanStreets;
+            }
+        }
+
+        ksort($normalized, SORT_NATURAL | SORT_FLAG_CASE);
+        return $normalized;
+    }
+
+    /**
+     * Persist Surigao City barangays and their streets/puroks.
+     *
+     * @param array<string, array<int, string>> $areas
+     */
+    public static function saveSurigaoDeliveryAreas(array $areas): void
+    {
+        $normalized = [];
+        foreach ($areas as $barangay => $streets) {
+            $bName = trim((string) $barangay);
+            if ($bName === '' || !is_array($streets)) {
+                continue;
+            }
+            $cleanStreets = array_values(array_unique(array_filter(array_map(
+                fn ($s) => trim((string) $s),
+                $streets
+            ), fn ($s) => $s !== '')));
+            if (!empty($cleanStreets)) {
+                $normalized[$bName] = $cleanStreets;
+            }
+        }
+        ksort($normalized, SORT_NATURAL | SORT_FLAG_CASE);
+        static::set(['surigao_delivery_areas' => $normalized]);
+    }
+
+    /**
+     * Validate and resolve a Surigao City delivery address from dependent Barangay/Street inputs.
+     *
+     * @return array{valid: bool, address: string, error: ?string}
+     */
+    public static function resolveSurigaoDeliveryAddress(?string $barangay, ?string $street, ?string $rawAddress): array
+    {
+        $areas = static::getSurigaoDeliveryAreas();
+        $b = trim((string) $barangay);
+        $s = trim((string) $street);
+        $raw = trim((string) $rawAddress);
+
+        if (empty($areas)) {
+            return ['valid' => true, 'address' => $raw, 'error' => null];
+        }
+
+        if ($b !== '' || $s !== '') {
+            if ($b === '' || $s === '' || !isset($areas[$b]) || !in_array($s, $areas[$b], true)) {
+                return [
+                    'valid' => false,
+                    'address' => $raw,
+                    'error' => 'Please select a valid Barangay and Street / Purok in Surigao City.',
+                ];
+            }
+
+            return [
+                'valid' => true,
+                'address' => "{$s}, Brgy. {$b}, Surigao City",
+                'error' => null,
+            ];
+        }
+
+        // Check if submitted raw string exactly matches an existing Surigao City area format
+        foreach ($areas as $brgyName => $streetsList) {
+            foreach ($streetsList as $streetName) {
+                $formatted = "{$streetName}, Brgy. {$brgyName}, Surigao City";
+                if (strcasecmp($raw, $formatted) === 0) {
+                    return ['valid' => true, 'address' => $formatted, 'error' => null];
+                }
+            }
+        }
+
+        return [
+            'valid' => false,
+            'address' => $raw,
+            'error' => 'Deliveries are limited to Surigao City only. Please select a valid Barangay and Street / Purok.',
+        ];
+    }
 }

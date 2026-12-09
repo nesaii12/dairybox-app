@@ -28,19 +28,11 @@
         </div>
 
         <!-- Reservation Contact Notice -->
-        <div class="inline-flex flex-wrap items-center gap-x-4 gap-y-1.5 bg-amber-50/70 border border-amber-200/80 rounded-2xl px-4 py-2.5 text-xs text-slate-700">
-            <span class="font-bold text-slate-900 inline-flex items-center gap-1.5">
-                <i class="bi bi-calendar2-check-fill text-sky-600"></i>
-                <span>For reservation, please contact:</span>
-            </span>
-            <span class="inline-flex items-center gap-1 font-semibold">
-                <i class="bi bi-facebook text-sky-600"></i>
-                <span>FB Page: <strong class="text-slate-900">Dairybox Trinidad</strong></span>
-            </span>
-            <a href="tel:09503845678" class="inline-flex items-center gap-1 font-semibold hover:text-sky-600 transition-colors">
-                <i class="bi bi-telephone-fill text-emerald-600"></i>
-                <span>Contact No.: <strong class="text-slate-900 font-mono">09503845678</strong></span>
-            </a>
+        <div class="inline-flex flex-wrap items-center gap-x-3 gap-y-1 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2 text-xs text-slate-600">
+            <span class="font-semibold text-slate-800">Reservations:</span>
+            <span>FB: <strong class="text-slate-900">Dairybox Trinidad</strong></span>
+            <span class="text-slate-300">&middot;</span>
+            <a href="tel:09503845678" class="hover:text-sky-600 transition-colors font-mono font-semibold text-slate-800">09503845678</a>
         </div>
     </div>
 

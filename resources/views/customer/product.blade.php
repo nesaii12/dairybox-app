@@ -75,12 +75,11 @@
                 </span>
                 
                 @if($prodAvailStock > 0 && (!$product->expiration_date || \Carbon\Carbon::parse($product->expiration_date)->startOfDay()->gte(now()->startOfDay())))
-                    <span class="inline-flex items-center text-xs font-bold text-emerald-600">
-                        <span class="w-2 h-2 rounded-full bg-emerald-500 mr-1.5 animate-pulse"></span>
-                        {{ $prodAvailStock }} Units Available
+                    <span class="inline-flex items-center text-xs font-semibold text-emerald-700">
+                        {{ $prodAvailStock }} in stock
                     </span>
                 @else
-                    <span class="inline-flex items-center text-xs font-bold text-rose-600">
+                    <span class="inline-flex items-center text-xs font-semibold text-rose-600">
                         Out of Stock
                     </span>
                 @endif
@@ -281,10 +280,19 @@
                                 </div>
                             </div>
 
-                            <button type="submit" class="add-to-cart-btn w-full flex items-center justify-center space-x-2 py-3 px-4 rounded-xl text-sm font-bold text-white bg-[#0ea5e9] hover:bg-sky-600 transition-all shadow-md shadow-sky-100 cursor-pointer">
-                                <i class="bi bi-cart-plus-fill text-base"></i>
-                                <span>Add to Shopping Cart</span>
-                            </button>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <button type="submit" class="add-to-cart-btn w-full flex items-center justify-center space-x-2 py-3 px-4 rounded-xl text-sm font-bold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 transition-colors cursor-pointer">
+                                    <i class="bi bi-cart-plus text-base"></i>
+                                    <span>Add to Cart</span>
+                                </button>
+                                <button type="submit"
+                                        formaction="{{ route('customer.checkout.buyNow', $product->id) }}"
+                                        data-buy-now="true"
+                                        class="buy-now-btn w-full flex items-center justify-center space-x-2 py-3 px-4 rounded-xl text-sm font-bold text-white bg-sky-600 hover:bg-sky-700 transition-colors shadow-sm cursor-pointer">
+                                    <i class="bi bi-bag-check text-base"></i>
+                                    <span>Place Order</span>
+                                </button>
+                            </div>
                         </form>
                     @endif
                 @else

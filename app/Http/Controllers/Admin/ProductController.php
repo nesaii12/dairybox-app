@@ -16,18 +16,63 @@ class ProductController extends Controller
 {
     public function index(Request $request)
     {
-        $perPage = $request->input('per_page', session('per_page_products', 10));
+        $perPage = (int) $request->input('per_page', session('per_page_products', 10));
+        if (!in_array($perPage, [5, 10, 20, 50, 100], true)) {
+            $perPage = 10;
+        }
         session(['per_page_products' => $perPage]);
 
         $today = now()->toDateString();
         $sevenDaysOut = now()->addDays(7)->toDateString();
+
+        // Live database KPI counts (never hardcoded)
+        $totalProductsCount = Product::count();
+        $activeProductsCount = Product::where('status', 'active')
+            ->where('stock', '>', 0)
+            ->whereNotNull('expiration_date')
+            ->count();
+        $outOfStockCount = Product::where('stock', '<=', 0)->count();
+        $lowStockCount = Product::where('stock', '>', 0)->where('stock', '<', 10)->count();
+
+        $query = Product::with('category');
+
+        if ($request->filled('search')) {
+            $search = trim((string) $request->input('search'));
+            $query->where(function ($q) use ($search) {
+                $q->where('product_name', 'like', "%{$search}%")
+                    ->orWhere('flavor', 'like', "%{$search}%")
+                    ->orWhere('description', 'like', "%{$search}%")
+                    ->orWhereHas('category', fn ($cq) => $cq->where('category_name', 'like', "%{$search}%"));
+            });
+        }
+
+        if ($request->filled('category_id')) {
+            $query->where('category_id', (int) $request->input('category_id'));
+        }
+
+        $activeFilter = (string) $request->input('filter', '');
+        if ($activeFilter === 'active') {
+            $query->where('status', 'active')
+                ->where('stock', '>', 0)
+                ->whereNotNull('expiration_date');
+        } elseif ($activeFilter === 'inactive') {
+            $query->where(function ($q) {
+                $q->where('status', '!=', 'active')
+                    ->orWhere('stock', '<=', 0)
+                    ->orWhereNull('expiration_date');
+            });
+        } elseif ($activeFilter === 'out_of_stock') {
+            $query->where('stock', '<=', 0);
+        } elseif ($activeFilter === 'low_stock') {
+            $query->where('stock', '>', 0)->where('stock', '<', 10);
+        }
 
         // Sort order:
         // 1. Near Expiry (in stock, expiring within 7 days)
         // 2. Not Expired (in stock, expiring after 7 days or no expiry set)
         // 3. Expired (in stock, expiration date has passed)
         // 4. Out of Stock (stock <= 0)
-        $products = Product::with('category')
+        $products = $query
             ->orderByRaw("
                 CASE
                     WHEN stock > 0 AND expiration_date IS NOT NULL AND DATE(expiration_date) >= ? AND DATE(expiration_date) <= ? THEN 1
@@ -42,9 +87,19 @@ class ProductController extends Controller
             ->paginate($perPage)
             ->withQueryString();
 
-        $categories = Category::all();
+        $categories = Category::orderBy('category_name')->get();
         $flavorPresets = Product::getFlavorPresets();
-        return view('admin.products.index', compact('products', 'categories', 'flavorPresets'));
+
+        return view('admin.products.index', compact(
+            'products',
+            'categories',
+            'flavorPresets',
+            'totalProductsCount',
+            'activeProductsCount',
+            'outOfStockCount',
+            'lowStockCount',
+            'activeFilter'
+        ));
     }
 
     public function create()
@@ -67,7 +122,11 @@ class ProductController extends Controller
         }
 
         $requestedStatus = $request->input('status', 'active');
-        $hasExpiration = $request->filled('expiration_date');
+        $nowManila = now('Asia/Manila');
+        $categoryName = $request->filled('category_id')
+            ? Category::where('id', (int) $request->input('category_id'))->value('category_name')
+            : null;
+        $autoShelfLifeDays = Product::resolveShelfLifeDaysFor($categoryName, $request->input('product_name'));
 
         $request->validate([
             'product_name' => 'required|string|max:255',
@@ -83,18 +142,26 @@ class ProductController extends Controller
             'preset_image' => 'nullable|string|max:255',
             'initial_stock' => 'required|integer|min:0|max:' . Product::MAX_STOCK_LIMIT,
             'status' => 'nullable|in:active,inactive',
-            'manufacturing_date' => 'nullable|date|before_or_equal:today',
-            'expiration_date' => $requestedStatus === 'active'
-                ? 'required|date|after:manufacturing_date'
-                : 'nullable|date|after:manufacturing_date',
+            'manufacturing_date' => 'nullable|date|before_or_equal:' . $nowManila->toDateString(),
+            'expiration_date' => ($requestedStatus === 'active' && $autoShelfLifeDays === null)
+                ? 'required|date|after_or_equal:manufacturing_date'
+                : 'nullable|date',
         ], [
             'milk_types.required' => 'Please check at least one available milk type (Carabao or Cow).',
             'sizes.required' => 'Please check at least one available product size (Small, Medium, or Large).',
             'initial_stock.max' => 'Initial stock cannot exceed ' . Product::MAX_STOCK_LIMIT . ' units per product to avoid spoilage.',
             'expiration_date.required' => 'A valid expiration date is required before setting Catalog Visibility Status to Active.',
-            'expiration_date.after' => 'The expiration date must be strictly after the manufacturing date.',
         ]);
 
+        $resolvedMfgDate = $request->filled('manufacturing_date')
+            ? $request->input('manufacturing_date')
+            : $nowManila->toDateString();
+
+        $resolvedExpirationDate = $autoShelfLifeDays !== null
+            ? $nowManila->copy()->addDays($autoShelfLifeDays)->toDateString()
+            : $request->input('expiration_date');
+
+        $hasExpiration = !empty($resolvedExpirationDate);
         $milkTypes = array_values(array_unique($request->milk_types));
         $sizes = array_values(array_unique($request->sizes));
         $primaryMilk = $milkTypes[0];
@@ -119,22 +186,25 @@ class ProductController extends Controller
             'price' => $request->price,
             'image' => $imagePath,
             'stock' => 0, // Stock-in using FIFO service below will sync this correctly
-            'manufacturing_date' => $request->manufacturing_date,
-            'expiration_date' => $request->expiration_date,
+            'manufacturing_date' => $resolvedMfgDate,
+            'expiration_date' => $resolvedExpirationDate,
             'status' => $finalStatus,
         ]);
 
         Product::saveProductOptions($product->id, $milkTypes, $sizes);
 
-        // If initial stock is specified, log it in the FIFO inventory batches
+        // If initial stock is specified, log it in the FIFO inventory batches with real-time timestamp
         if ($request->initial_stock > 0) {
             InventoryService::addStock(
-                $product->id, 
-                $request->initial_stock, 
-                $request->expiration_date ? $request->expiration_date : null,
+                $product->id,
+                (int) $request->initial_stock,
+                $resolvedExpirationDate,
                 'Initial stock upload',
-                $request->manufacturing_date ? $request->manufacturing_date : null,
-                true
+                $resolvedMfgDate,
+                true,
+                $nowManila->toDateString(),
+                null,
+                $nowManila
             );
         }
 

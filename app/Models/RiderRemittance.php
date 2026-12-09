@@ -69,6 +69,31 @@ class RiderRemittance extends Model
         return $this->status === 'pending_verification';
     }
 
+    /**
+     * Delivered rider-delivery reserved orders awaiting admin confirmation of delivery & remittance.
+     * Excludes Store Pickup reservations (order_type = 'Reservation' / null rider).
+     */
+    public static function deliveredReservedOrdersAwaitingConfirmationQuery()
+    {
+        return Order::with(['reservation', 'rider', 'customer', 'orderItems.product', 'delivery'])
+            ->whereHas('reservation', function ($q) {
+                $q->where('fulfillment_type', Reservation::FULFILLMENT_DELIVERY);
+            })
+            ->where('order_type', 'Delivery')
+            ->whereNotNull('rider_id')
+            ->whereNull('remittance_id')
+            ->whereIn('order_status', ['Delivered', 'Delivered - Pending Remittance'])
+            ->latest('updated_at');
+    }
+
+    /**
+     * Manual admin remittance verification is disabled; rider submissions are auto-confirmed.
+     */
+    public static function pendingActionCount(): int
+    {
+        return 0;
+    }
+
     public static function generateReferenceNo(): string
     {
         $prefix = 'REM-' . date('Ymd');

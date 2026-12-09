@@ -124,6 +124,16 @@ function initFlyToCart() {
         const form = e.target.closest('form.add-to-cart-form, form[action*="/customer/cart/add"]');
         if (!form) return;
 
+        // If the customer clicked "Place Order" (Buy Now), allow native form submission to redirect straight to Checkout
+        const submitter = e.submitter || null;
+        const submitterAction = submitter ? (submitter.getAttribute('formaction') || '') : '';
+        if (
+            (submitter && submitter.dataset && submitter.dataset.buyNow === 'true') ||
+            submitterAction.includes('/buy-now/')
+        ) {
+            return;
+        }
+
         // Ensure this is an add-to-cart action
         if (!form.action || !form.action.includes('/customer/cart/add')) return;
 
@@ -134,7 +144,7 @@ function initFlyToCart() {
         if (form.dataset.submitting === 'true') return;
         form.dataset.submitting = 'true';
 
-        const submitBtn = form.querySelector('button[type="submit"]');
+        const submitBtn = form.querySelector('.add-to-cart-btn') || form.querySelector('button[type="submit"]');
         const originalBtnHtml = submitBtn ? submitBtn.innerHTML : '';
 
         // Add subtle loading state on the button
